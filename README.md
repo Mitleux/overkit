@@ -51,6 +51,96 @@ An example build procedure is:
 
 See CMake's documentation for more details.
 
+### Windows / MinGW
+
+Overkit can also be built with MinGW on Windows. The configuration used for validation was:
+
+1. Install MinGW-w64, CMake, and MS-MPI.
+2. Make sure `g++`, `mingw32-make`, and `cmake` are available on `PATH`.
+3. Use an out-of-source build directory.
+4. If your MPI installation lives under a path with spaces, create a short alias path first
+   (for example a junction such as `third_party/mpi-include` and `third_party/mpi-lib`) and use
+   that alias in the CMake flags.
+5. Configure and build:
+
+```bash
+  cd overkit
+  mkdir build-mingw
+  cd build-mingw
+  cmake -G "MinGW Makefiles" -DCOMPILER_BUILT_IN_MPI=TRUE -DEXAMPLES=OFF -DTESTS=OFF -DHDF5=OFF -DCMAKE_C_FLAGS=-I<mpi-include> -DCMAKE_CXX_FLAGS=-I<mpi-include> -DCMAKE_EXE_LINKER_FLAGS="-L<mpi-lib> -lmsmpi" -DCMAKE_SHARED_LINKER_FLAGS="-L<mpi-lib> -lmsmpi" ..
+  mingw32-make -j2
+  mingw32-make install
+```
+
+Replace `<mpi-include>` and `<mpi-lib>` with paths to the MS-MPI headers and import library.
+When using the default MS-MPI installation, the x64 library is typically `msmpi.lib` under
+`C:\Program Files (x86)\Microsoft SDKs\MPI\Lib\x64`.
+
+### Using Overkit from another project
+
+After `make install` or `mingw32-make install`, another CMake project can consume Overkit by
+finding its package and linking the exported target:
+
+```cmake
+find_package(Overkit CONFIG REQUIRED)
+
+add_executable(MyApp main.cpp)
+target_link_libraries(MyApp PRIVATE Overkit::overkit)
+```
+
+If Overkit is installed to a non-default prefix, point CMake at the install tree with either
+`CMAKE_PREFIX_PATH` or `Overkit_DIR`.
+
+```bash
+cmake -DCMAKE_PREFIX_PATH="E:/Users/ZIN/source/repos/overkit/install-root" ..
+```
+
+The installed package files are placed under `lib/Overkit/CMake/`, and the exported target name is
+`Overkit::overkit`.
+
+#### Minimal complete example
+
+`CMakeLists.txt`
+
+```cmake
+cmake_minimum_required(VERSION 3.5)
+project(OverkitClient LANGUAGES CXX)
+
+find_package(MPI REQUIRED)
+find_package(Overkit CONFIG REQUIRED)
+
+add_executable(overkit_client main.cpp)
+target_compile_features(overkit_client PRIVATE cxx_std_11)
+target_link_libraries(overkit_client PRIVATE Overkit::overkit MPI::MPI_CXX)
+```
+
+`main.cpp`
+
+```cpp
+#include <mpi.h>
+#include <overkit.hpp>
+
+#include <memory>
+
+int main(int argc, char **argv) {
+  MPI_Init(&argc, &argv);
+
+  auto Context = std::make_shared<ovk::context>(ovk::CreateContext(
+    ovk::context::params().SetComm(MPI_COMM_WORLD)
+  ));
+
+  MPI_Finalize();
+  return 0;
+}
+```
+
+Build it with the same install tree:
+
+```bash
+cmake -DCMAKE_PREFIX_PATH="E:/Users/ZIN/source/repos/overkit/install-root" ..
+cmake --build .
+```
+
 ### Examples
 
 Use the flag **`-DEXAMPLES=ON`** when configuring to build some example programs that use

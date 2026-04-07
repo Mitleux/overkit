@@ -17,7 +17,7 @@ endif()
 # CMake requirements
 #--------------------
 
-cmake_minimum_required(VERSION 3.0.2)
+cmake_minimum_required(VERSION 3.5)
 
 include(CheckIncludeFile)
 include(CheckSymbolExists)
@@ -202,9 +202,13 @@ endif()
 # C math library
 #----------------
 
-find_library(C_MATH_LIBRARY m)
-if(NOT C_MATH_LIBRARY)
-  message(FATAL_ERROR "Could not find C math library.")
+if(WIN32)
+  set(C_MATH_LIBRARY "" CACHE INTERNAL "")
+else()
+  find_library(C_MATH_LIBRARY m)
+  if(NOT C_MATH_LIBRARY)
+    message(FATAL_ERROR "Could not find C math library.")
+  endif()
 endif()
 
 #------
