@@ -10,6 +10,7 @@
 #include <ovk/core/Debug.hpp>
 #include <ovk/core/Exception.hpp>
 #include <ovk/core/Global.hpp>
+#include <ovk/core/Domain.hpp>
 #include <ovk/core/Optional.hpp>
 #include <ovk/core/Range.hpp>
 #include <ovk/core/Tuple.hpp>
@@ -139,6 +140,29 @@ ovk::grid::params MakeCGNSGridParams(const cgns_base_meta &Base, const cgns_zone
 
 }
 
+ovk::array<cgns_base_meta> MakeCGNSBases(const ovk::domain &Domain) {
+
+  ovk::array<cgns_base_meta> Bases;
+  Bases.Append(cgns_base_meta(Domain.Name(), Domain.Dimension(), Domain.Dimension()));
+  return Bases;
+
+}
+
+ovk::array<cgns_zone_meta> MakeCGNSZones(const ovk::domain &Domain) {
+
+  ovk::array<cgns_zone_meta> Zones;
+  for (int GridID : Domain.GridIDs()) {
+    const ovk::grid_info &GridInfo = Domain.GridInfo(GridID);
+    ovk::tuple<int> Size = ovk::MakeUniformTuple<int>(Domain.Dimension(), 1, 1);
+    for (int iDim = 0; iDim < Domain.Dimension(); ++iDim) {
+      Size(iDim) = GridInfo.GlobalRange().Size(iDim);
+    }
+    Zones.Append(cgns_zone_meta(GridInfo.Name(), Size));
+  }
+  return Zones;
+
+}
+
 ovk::domain CreateDomainFromCGNS(std::shared_ptr<ovk::context> Context, const cgns &CGNS) {
 
   OVK_DEBUG_ASSERT(Context, "Invalid context.");
@@ -157,6 +181,16 @@ ovk::domain CreateDomainFromCGNS(std::shared_ptr<ovk::context> Context, const cg
   }
 
   return Domain;
+
+}
+
+cgns CreateCGNSFromDomain(std::string Path, ovk::comm_view Comm, const ovk::domain &Domain) {
+
+  ovk::array<cgns_base_meta> Bases = MakeCGNSBases(Domain);
+  ovk::array<cgns_zone_meta> Zones = MakeCGNSZones(Domain);
+  ovk::array<cgns_attribute_meta> Attributes;
+  return cgns::internal_Create(std::move(Path), Comm, std::move(Bases), std::move(Zones),
+    std::move(Attributes));
 
 }
 
