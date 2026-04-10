@@ -272,7 +272,10 @@ ovk::range MakeCGNSZoneRange(const cgns_zone_meta &Zone, int NumDims);
 ovk::domain::params MakeCGNSDomainParams(const cgns_base_meta &Base, MPI_Comm Comm);
 ovk::grid::params MakeCGNSGridParams(const cgns_base_meta &Base, const cgns_zone_meta &Zone,
   MPI_Comm Comm);
+ovk::array<cgns_base_meta> MakeCGNSBases(const ovk::domain &Domain);
+ovk::array<cgns_zone_meta> MakeCGNSZones(const ovk::domain &Domain);
 ovk::domain CreateDomainFromCGNS(std::shared_ptr<ovk::context> Context, const cgns &CGNS);
+cgns CreateCGNSFromDomain(std::string Path, ovk::comm_view Comm, const ovk::domain &Domain);
 
 }
 
