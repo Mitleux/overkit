@@ -22,12 +22,17 @@ set(SOURCES
   Decomp.cpp
 )
 
+if(HAVE_CGNS)
+  list(APPEND SOURCES CGNS.cpp CGNSC.cpp)
+endif()
+
 set(HEADERS
   CommandArgs.h
   CommandArgs.hpp
   CommandArgsC.h
   CGNS.h
   CGNS.hpp
+  CGNSC.h
   Constants.h
   Constants.hpp
   Debug.h
