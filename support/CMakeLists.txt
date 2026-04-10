@@ -26,6 +26,8 @@ set(HEADERS
   CommandArgs.h
   CommandArgs.hpp
   CommandArgsC.h
+  CGNS.h
+  CGNS.hpp
   Constants.h
   Constants.hpp
   Debug.h
@@ -99,6 +101,12 @@ target_link_libraries(support PRIVATE ${C_MATH_LIBRARY})
 if(HAVE_HDF5)
   target_include_directories(support SYSTEM PUBLIC ${HDF5_INCLUDE_DIRS})
   target_link_libraries(support PUBLIC ${HDF5_LIBRARIES})
+endif()
+
+# CGNS
+if(HAVE_CGNS)
+  target_include_directories(support SYSTEM PUBLIC ${CGNS_INCLUDE_DIRS})
+  target_link_libraries(support PUBLIC ${CGNS_LIBRARIES})
 endif()
 
 #----------------
