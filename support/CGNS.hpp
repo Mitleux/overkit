@@ -21,6 +21,8 @@
 #include <ovk/core/Grid.hpp>
 #include <ovk/core/Range.hpp>
 
+#include <mpi.h>
+
 #include <stdexcept>
 #include <type_traits>
 #include <memory>
@@ -239,6 +241,12 @@ public:
   const ovk::array<cgns_base_meta> &Bases() const { return Bases_; }
   const ovk::array<cgns_zone_meta> &Zones() const { return Zones_; }
   const ovk::array<cgns_attribute_meta> &Attributes() const { return Attributes_; }
+  int BaseCount() const { return Bases_.Count(); }
+  int ZoneCount() const { return Zones_.Count(); }
+  int AttributeCount() const { return Attributes_.Count(); }
+  const cgns_base_meta &Base(int Index) const { return Bases_(Index); }
+  const cgns_zone_meta &Zone(int Index) const { return Zones_(Index); }
+  const cgns_attribute_meta &Attribute(int Index) const { return Attributes_(Index); }
 
   static cgns internal_Create(std::string &&Path, ovk::comm_view Comm,
     ovk::array<cgns_base_meta> &&Bases, ovk::array<cgns_zone_meta> &&Zones,
