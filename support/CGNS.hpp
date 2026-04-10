@@ -15,9 +15,15 @@
 #include <ovk/core/Optional.hpp>
 #include <ovk/core/Comm.hpp>
 #include <ovk/core/Array.hpp>
+#include <ovk/core/Cart.hpp>
+#include <ovk/core/Context.hpp>
+#include <ovk/core/Domain.hpp>
+#include <ovk/core/Grid.hpp>
+#include <ovk/core/Range.hpp>
 
 #include <stdexcept>
 #include <type_traits>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -261,6 +267,12 @@ ovk::optional<cgns> CreateCGNS(std::string Path, ovk::comm_view Comm,
 
 cgns OpenCGNS(std::string Path, ovk::comm_view Comm);
 ovk::optional<cgns> OpenCGNS(std::string Path, ovk::comm_view Comm, captured_cgns_error &Error);
+
+ovk::range MakeCGNSZoneRange(const cgns_zone_meta &Zone, int NumDims);
+ovk::domain::params MakeCGNSDomainParams(const cgns_base_meta &Base, MPI_Comm Comm);
+ovk::grid::params MakeCGNSGridParams(const cgns_base_meta &Base, const cgns_zone_meta &Zone,
+  MPI_Comm Comm);
+ovk::domain CreateDomainFromCGNS(std::shared_ptr<ovk::context> Context, const cgns &CGNS);
 
 }
 
