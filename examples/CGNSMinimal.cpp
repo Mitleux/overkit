@@ -161,16 +161,19 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
 
   ovk::array<int> GridIDs;
   GridIDs.Append(1);
+  GridIDs.Append(2);
 
   ovk::array<ovk::optional<ovk::grid::params>> MaybeGridParams;
-  MaybeGridParams.Append(ovk::optional<ovk::grid::params>(Domain.MakeGridParams()
-    .SetName(Data.ZoneName)
-    .SetComm(Comm)
-    .SetGlobalRange(GlobalRange)
-    .SetLocalRange(GlobalRange)
-    .SetPeriodic(ovk::MakeUniformTuple<bool>(3, false))
-    .SetPeriodicStorage(ovk::periodic_storage::UNIQUE)
-  ));
+  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    MaybeGridParams.Append(ovk::optional<ovk::grid::params>(Domain.MakeGridParams()
+      .SetName(Data.Grids[iGrid].ZoneName)
+      .SetComm(Comm)
+      .SetGlobalRange(GlobalRange)
+      .SetLocalRange(GlobalRange)
+      .SetPeriodic(ovk::MakeUniformTuple<bool>(3, false))
+      .SetPeriodicStorage(ovk::periodic_storage::UNIQUE)
+    ));
+  }
 
   Domain.CreateGrids(GridIDs, MaybeGridParams);
 
@@ -186,41 +189,11 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
 
   auto GeometryComponentHandle = Domain.EditComponent<ovk::geometry_component>(GEOMETRY_ID);
   ovk::geometry_component &GeometryComponent = *GeometryComponentHandle;
-  GeometryComponent.CreateGeometry(1, ovk::optional<ovk::geometry::params>(ovk::geometry::params()
-    .SetType(ovk::geometry_type::CURVILINEAR)
-  ));
 
   auto StateComponentHandle = Domain.EditComponent<ovk::state_component>(STATE_ID);
   ovk::state_component &StateComponent = *StateComponentHandle;
-  StateComponent.CreateState(1);
-
-  auto GeometryHandle = GeometryComponent.EditGeometry(1);
-  ovk::geometry &Geometry = *GeometryHandle;
-  auto CoordsHandle = Geometry.EditCoords();
-  ovk::array<ovk::distributed_field<double>> &Coords = *CoordsHandle;
-
-  int iPoint = 0;
-  for (int k = 0; k < Nk; ++k) {
-    for (int j = 0; j < Nj; ++j) {
-      for (int i = 0; i < Ni; ++i, ++iPoint) {
-        Coords(0)(i,j,k) = Data.X[iPoint];
-        Coords(1)(i,j,k) = Data.Y[iPoint];
-        Coords(2)(i,j,k) = Data.Z[iPoint];
-      }
-    }
-  }
-
-  auto StateHandle = StateComponent.EditState(1);
-  ovk::distributed_field<ovk::state_flags> &Flags = *StateHandle->EditFlags();
-  for (int k = 0; k < Nk; ++k) {
-    for (int j = 0; j < Nj; ++j) {
-      for (int i = 0; i < Ni; ++i) {
-        if (i == 0 || j == 0 || k == 0 || i == Ni-1 || j == Nj-1 || k == Nk-1) {
-          Flags(i,j,k) |= ovk::state_flags::DOMAIN_BOUNDARY;
-        }
-      }
-    }
-  }
+  FillGridGeometryAndState(GeometryComponent, StateComponent, 1, Data.Grids[0]);
+  FillGridGeometryAndState(GeometryComponent, StateComponent, 2, Data.Grids[1]);
 
   ovk::assembler Assembler = ovk::CreateAssembler(Context);
   Assembler.Bind(Domain, ovk::assembler::bindings()
@@ -233,21 +206,38 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
   {
     auto OptionsHandle = Assembler.EditOptions();
     ovk::assembler::options &Options = *OptionsHandle;
-    Options.SetOverlappable({1,1}, false);
-    Options.SetInferBoundaries(1, true);
-    Options.SetCutBoundaryHoles({1,1}, false);
-    Options.SetOccludes({1,1}, ovk::occludes::NONE);
-    Options.SetEdgePadding({1,1}, 0);
-    Options.SetEdgeSmoothing(1, 0);
-    Options.SetConnectionType({1,1}, ovk::connection_type::LINEAR);
-    Options.SetFringeSize(1, 0);
-    Options.SetMinimizeOverlap({1,1}, false);
+    Options.SetOverlappable({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
+    Options.SetInferBoundaries(ovk::ALL_GRIDS, true);
+    Options.SetCutBoundaryHoles({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
+    Options.SetOccludes({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, ovk::occludes::COARSE);
+    Options.SetEdgePadding({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, 2);
+    Options.SetEdgeSmoothing(ovk::ALL_GRIDS, 2);
+    Options.SetConnectionType({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, ovk::connection_type::LINEAR);
+    Options.SetFringeSize(ovk::ALL_GRIDS, 2);
+    Options.SetMinimizeOverlap({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
   }
 
   Assembler.Assemble();
 
-  std::printf("Overkit domain configured for grid %s with geometry and boundary state.\n",
-    Data.ZoneName.c_str());
+  auto &OverlapComponent = Domain.Component<ovk::overlap_component>(OVERLAP_ID);
+  auto &ConnectivityComponent = Domain.Component<ovk::connectivity_component>(CONNECTIVITY_ID);
+
+  std::printf("Overkit domain configured for two overlapping grids with geometry, state, overlap, and connectivity.\n");
+  std::printf("  Overlap records: %d (local M: %d, local N: %d)\n", OverlapComponent.OverlapCount(),
+    OverlapComponent.LocalOverlapMCount(), OverlapComponent.LocalOverlapNCount());
+  for (const auto &OverlapID : OverlapComponent.LocalOverlapNIDs()) {
+    const ovk::overlap_n &Overlap = OverlapComponent.OverlapN(OverlapID);
+    std::printf("    overlap %d -> %d: %lld receiver points\n", OverlapID(0), OverlapID(1),
+      Overlap.Size());
+  }
+  std::printf("  Connectivity records: %d (local M: %d, local N: %d)\n",
+    ConnectivityComponent.ConnectivityCount(), ConnectivityComponent.LocalConnectivityMCount(),
+    ConnectivityComponent.LocalConnectivityNCount());
+  for (const auto &ConnectivityID : ConnectivityComponent.LocalConnectivityNIDs()) {
+    const ovk::connectivity_n &Connectivity = ConnectivityComponent.ConnectivityN(ConnectivityID);
+    std::printf("    connectivity %d -> %d: %lld receiver points\n", ConnectivityID(0),
+      ConnectivityID(1), Connectivity.Size());
+  }
 
 }
 
@@ -370,7 +360,7 @@ int main(int argc, char **argv) {
 
     CgnsData ReadInput = ReadStructuredFile(InputPath);
     ConfigureOverkitDomain(ReadInput, MPI_COMM_WORLD);
-    CgnsData OutputData = ReadInput;
+    CgnsData OutputData = TransformData(ReadInput);
     WriteStructuredFile(OutputPath, OutputData);
 
     if (WorldRank == 0) {
