@@ -3,7 +3,7 @@
 
 #include <cgnslib.h>
 
-#include <ovk/core/Global.h>
+#include <overkit.hpp>
 
 #include <mpi.h>
 
@@ -80,6 +80,90 @@ CgnsData TransformData(const CgnsData &Input) {
     Output.Z[iPoint] = Input.Z[iPoint] + 0.5;
   }
   return Output;
+
+}
+
+void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
+
+  auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
+    .SetComm(Comm)
+    .SetStatusLoggingThreshold(0)
+  ));
+
+  ovk::domain Domain = ovk::CreateDomain(Context, ovk::domain::params()
+    .SetDimension(3)
+    .SetComm(Comm)
+  );
+
+  ovk::range GlobalRange = ovk::MakeEmptyRange(3);
+  GlobalRange.Begin(0) = 0;
+  GlobalRange.End(0) = Ni;
+  GlobalRange.Begin(1) = 0;
+  GlobalRange.End(1) = Nj;
+  GlobalRange.Begin(2) = 0;
+  GlobalRange.End(2) = Nk;
+
+  ovk::array<int> GridIDs;
+  GridIDs.Append(1);
+
+  ovk::array<ovk::optional<ovk::grid::params>> MaybeGridParams;
+  MaybeGridParams.Append(ovk::optional<ovk::grid::params>(Domain.MakeGridParams()
+    .SetName(Data.ZoneName)
+    .SetComm(Comm)
+    .SetGlobalRange(GlobalRange)
+    .SetLocalRange(GlobalRange)
+    .SetPeriodic(ovk::MakeUniformTuple<bool>(3, false))
+    .SetPeriodicStorage(ovk::periodic_storage::UNIQUE)
+  ));
+
+  Domain.CreateGrids(GridIDs, MaybeGridParams);
+
+  constexpr int GEOMETRY_ID = 1;
+  constexpr int STATE_ID = 2;
+
+  Domain.CreateComponent<ovk::geometry_component>(GEOMETRY_ID);
+  Domain.CreateComponent<ovk::state_component>(STATE_ID);
+
+  auto GeometryComponentHandle = Domain.EditComponent<ovk::geometry_component>(GEOMETRY_ID);
+  ovk::geometry_component &GeometryComponent = *GeometryComponentHandle;
+  GeometryComponent.CreateGeometry(1, ovk::optional<ovk::geometry::params>(ovk::geometry::params()
+    .SetType(ovk::geometry_type::CURVILINEAR)
+  ));
+
+  auto StateComponentHandle = Domain.EditComponent<ovk::state_component>(STATE_ID);
+  ovk::state_component &StateComponent = *StateComponentHandle;
+  StateComponent.CreateState(1);
+
+  auto GeometryHandle = GeometryComponent.EditGeometry(1);
+  ovk::geometry &Geometry = *GeometryHandle;
+  auto CoordsHandle = Geometry.EditCoords();
+  ovk::array<ovk::distributed_field<double>> &Coords = *CoordsHandle;
+
+  int iPoint = 0;
+  for (int k = 0; k < Nk; ++k) {
+    for (int j = 0; j < Nj; ++j) {
+      for (int i = 0; i < Ni; ++i, ++iPoint) {
+        Coords(0)(i,j,k) = Data.X[iPoint];
+        Coords(1)(i,j,k) = Data.Y[iPoint];
+        Coords(2)(i,j,k) = Data.Z[iPoint];
+      }
+    }
+  }
+
+  auto StateHandle = StateComponent.EditState(1);
+  ovk::distributed_field<ovk::state_flags> &Flags = *StateHandle->EditFlags();
+  for (int k = 0; k < Nk; ++k) {
+    for (int j = 0; j < Nj; ++j) {
+      for (int i = 0; i < Ni; ++i) {
+        if (i == 0 || j == 0 || k == 0 || i == Ni-1 || j == Nj-1 || k == Nk-1) {
+          Flags(i,j,k) |= ovk::state_flags::DOMAIN_BOUNDARY;
+        }
+      }
+    }
+  }
+
+  std::printf("Overkit domain configured for grid %s with geometry and boundary state.\n",
+    Data.ZoneName.c_str());
 
 }
 
@@ -192,7 +276,8 @@ int main(int argc, char **argv) {
     WriteStructuredFile(InputPath, InputData);
 
     CgnsData ReadInput = ReadStructuredFile(InputPath);
-    CgnsData OutputData = TransformData(ReadInput);
+    ConfigureOverkitDomain(ReadInput, MPI_COMM_WORLD);
+    CgnsData OutputData = ReadInput;
     WriteStructuredFile(OutputPath, OutputData);
 
     if (WorldRank == 0) {
