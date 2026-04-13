@@ -137,13 +137,34 @@ xdmf xdmf::internal_Create(std::string &&Path, int NumDims, ovk::comm_view Comm_
 
   }
 
-  MPI_Barrier(Comm);
-
   std::string HDF5Path = Directory + Name + ".h5";
 
+#ifndef H5_HAVE_PARALLEL
+  if (Comm.Size() != 1) {
+    if (Comm.Rank() == 0) {
+      std::fprintf(stderr, "ERROR: Serial HDF5 can only write XDMF output when running on one MPI process.\n");
+      std::fflush(stderr);
+    }
+    throw xdmf_file_create_error(HDF5Path);
+  }
+#endif
+
+  MPI_Barrier(Comm);
+
+#ifdef H5_HAVE_PARALLEL
   auto FileProperties = ovk::core::MakeHandle(H5Pcreate(H5P_FILE_ACCESS), H5Pclose);
   H5Pset_fapl_mpio(FileProperties, Comm, MPI_INFO_NULL);
   hid_t FileRaw = H5Fcreate(HDF5Path.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, FileProperties);
+#else
+  if (Comm.Size() != 1) {
+    if (Comm.Rank() == 0) {
+      std::fprintf(stderr, "ERROR: Serial HDF5 can only write XDMF output when running on one MPI process.\n");
+      std::fflush(stderr);
+    }
+    throw xdmf_file_create_error(HDF5Path);
+  }
+  hid_t FileRaw = H5Fcreate(HDF5Path.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+#endif
   if (FileRaw < 0) {
     if (Comm.Rank() == 0) {
       std::fprintf(stderr, "ERROR: Unable to create file '%s'.\n", HDF5Path.c_str());
@@ -369,13 +390,27 @@ xdmf xdmf::internal_Open(std::string &&Path, ovk::comm_view Comm_) {
     }
   }
 
-  MPI_Barrier(Comm);
-
   std::string HDF5Path = Directory + Name + ".h5";
 
+#ifndef H5_HAVE_PARALLEL
+  if (Comm.Size() != 1) {
+    if (Comm.Rank() == 0) {
+      std::fprintf(stderr, "ERROR: Serial HDF5 can only open XDMF output when running on one MPI process.\n");
+      std::fflush(stderr);
+    }
+    throw xdmf_file_open_error(HDF5Path);
+  }
+#endif
+
+  MPI_Barrier(Comm);
+
+#ifdef H5_HAVE_PARALLEL
   auto FileProperties = ovk::core::MakeHandle(H5Pcreate(H5P_FILE_ACCESS), H5Pclose);
   H5Pset_fapl_mpio(FileProperties, Comm, MPI_INFO_NULL);
   hid_t FileRaw = H5Fopen(HDF5Path.c_str(), H5F_ACC_RDWR, FileProperties);
+#else
+  hid_t FileRaw = H5Fopen(HDF5Path.c_str(), H5F_ACC_RDWR, H5P_DEFAULT);
+#endif
   if (FileRaw < 0) {
     if (Comm.Rank() == 0) {
       std::fprintf(stderr, "ERROR: Unable to open file '%s'.\n", HDF5Path.c_str());
@@ -445,10 +480,13 @@ template <typename T> void WriteHDF5Data(hid_t Dataset, int NumDims, hid_t Datat
   H5Sselect_hyperslab(DestDataspace, H5S_SELECT_SET, DestSlabStart.Data(), nullptr,
     DestSlabSize.Data(), nullptr);
 
+#ifdef H5_HAVE_PARALLEL
   auto TransferProperties = ovk::core::MakeHandle(H5Pcreate(H5P_DATASET_XFER), H5Pclose);
   H5Pset_dxpl_mpio(TransferProperties, H5FD_MPIO_COLLECTIVE);
-  
   H5Dwrite(Dataset, Datatype, SourceDataspace, DestDataspace, TransferProperties, Data.Data());
+#else
+  H5Dwrite(Dataset, Datatype, SourceDataspace, DestDataspace, H5P_DEFAULT, Data.Data());
+#endif
 
 }
 
