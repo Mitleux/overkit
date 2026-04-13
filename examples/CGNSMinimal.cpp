@@ -234,6 +234,41 @@ void PrintReceiverSelectionSummary(const ovk::state_component &StateComponent, i
 
 }
 
+void PrintDonorSelectionSummary(const ovk::connectivity_component &ConnectivityComponent,
+  int GridID, const char *ZoneName) {
+
+  long long NumDonors = 0;
+
+  for (const auto &ConnectivityID : ConnectivityComponent.LocalConnectivityMIDs()) {
+    if (ConnectivityID(0) != GridID) continue;
+    const ovk::connectivity_m &Connectivity = ConnectivityComponent.ConnectivityM(ConnectivityID);
+    NumDonors += Connectivity.Size();
+  }
+
+  std::printf("  Donor selection summary for %s:\n", ZoneName);
+  std::printf("    donor stencils: %lld\n", NumDonors);
+
+  for (const auto &ConnectivityID : ConnectivityComponent.LocalConnectivityMIDs()) {
+    if (ConnectivityID(0) != GridID) continue;
+    const ovk::connectivity_m &Connectivity = ConnectivityComponent.ConnectivityM(ConnectivityID);
+    std::printf("    connectivity %d -> %d: %lld donor cells, max stencil size %d\n",
+      ConnectivityID(0), ConnectivityID(1), Connectivity.Size(), Connectivity.MaxStencilSize());
+    if (Connectivity.Size() > 0) {
+      const ovk::array<int,3> &Extents = Connectivity.Extents();
+      const ovk::array<double,2> &Coords = Connectivity.Coords();
+      const ovk::array<double,3> &InterpCoefs = Connectivity.InterpCoefs();
+      const ovk::array<int,2> &Destinations = Connectivity.Destinations();
+      std::printf("      first donor cell extent: [(%d, %d), (%d, %d), (%d, %d)]\n",
+        Extents(0,0,0), Extents(1,0,0), Extents(0,1,0), Extents(1,1,0), Extents(0,2,0), Extents(1,2,0));
+      std::printf("      first donor coords: (%.3f, %.3f)\n", Coords(0,0), Coords(1,0));
+      std::printf("      first donor interp coefs: [%.3f, %.3f, %.3f]\n", InterpCoefs(0,0,0),
+        InterpCoefs(1,0,0), InterpCoefs(2,0,0));
+      std::printf("      first donor destination: (%d, %d)\n", Destinations(0,0), Destinations(1,0));
+    }
+  }
+
+}
+
 void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
 
   auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
@@ -310,6 +345,7 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
     Options.SetConnectionType({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, ovk::connection_type::LINEAR);
     Options.SetFringeSize(ovk::ALL_GRIDS, 2);
     Options.SetMinimizeOverlap({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
+    Options.SetDisjointConnections({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
   }
 
   Assembler.Assemble();
@@ -357,6 +393,8 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
   PrintStateFlagSummary(StateComponent, 2, Data.Grids[1].ZoneName.c_str());
   PrintReceiverSelectionSummary(StateComponent, 1, Data.Grids[0].ZoneName.c_str());
   PrintReceiverSelectionSummary(StateComponent, 2, Data.Grids[1].ZoneName.c_str());
+  PrintDonorSelectionSummary(ConnectivityComponent, 1, Data.Grids[0].ZoneName.c_str());
+  PrintDonorSelectionSummary(ConnectivityComponent, 2, Data.Grids[1].ZoneName.c_str());
 
 }
 
