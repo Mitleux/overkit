@@ -149,6 +149,7 @@ void PrintStateFlagSummary(const ovk::state_component &StateComponent, int GridI
   long long NumBoundaryHoles = 0;
   long long NumInferredBoundaries = 0;
   long long NumOverlapped = 0;
+  long long NumOverlapMinimized = 0;
   long long NumOrphans = 0;
 
   for (int k = LocalRange.Begin(2); k < LocalRange.End(2); ++k) {
@@ -164,6 +165,9 @@ void PrintStateFlagSummary(const ovk::state_component &StateComponent, int GridI
         if ((PointFlags & ovk::state_flags::OVERLAPPED) != ovk::state_flags::NONE) {
           ++NumOverlapped;
         }
+        if ((PointFlags & ovk::state_flags::OVERLAP_MINIMIZED) != ovk::state_flags::NONE) {
+          ++NumOverlapMinimized;
+        }
         if ((PointFlags & ovk::state_flags::ORPHAN) != ovk::state_flags::NONE) {
           ++NumOrphans;
         }
@@ -175,6 +179,7 @@ void PrintStateFlagSummary(const ovk::state_component &StateComponent, int GridI
   std::printf("    boundary holes: %lld\n", NumBoundaryHoles);
   std::printf("    inferred boundaries: %lld\n", NumInferredBoundaries);
   std::printf("    overlapped points: %lld\n", NumOverlapped);
+  std::printf("    overlap minimized points: %lld\n", NumOverlapMinimized);
   std::printf("    orphan points: %lld\n", NumOrphans);
 
 }
