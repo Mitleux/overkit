@@ -63,6 +63,12 @@ add_executable(BoxInBox BoxInBox.cpp)
 list(APPEND LOCAL_TARGETS BoxInBox)
 list(APPEND CXX_TARGETS BoxInBox)
 
+if(HAVE_CGNS)
+  add_executable(CGNSMinimal CGNSMinimal.cpp)
+  list(APPEND LOCAL_TARGETS CGNSMinimal)
+  list(APPEND CXX_TARGETS CGNSMinimal)
+endif()
+
 #-------------------
 # Compiling/linking
 #-------------------
