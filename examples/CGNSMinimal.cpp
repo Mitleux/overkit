@@ -1,0 +1,226 @@
+// Copyright (c) 2026 Matthew J. Smith and Overkit contributors
+// License: MIT (http://opensource.org/licenses/MIT)
+
+#include <cgnslib.h>
+
+#include <ovk/core/Global.h>
+
+#include <mpi.h>
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#ifdef OVK_HAVE_CGNS
+
+namespace {
+
+constexpr int NumDims = 3;
+constexpr int Ni = 2;
+constexpr int Nj = 2;
+constexpr int Nk = 2;
+constexpr int NumPoints = Ni * Nj * Nk;
+
+using CoordArray = std::array<double, NumPoints>;
+
+struct CgnsData {
+  std::string BaseName;
+  std::string ZoneName;
+  CoordArray X;
+  CoordArray Y;
+  CoordArray Z;
+};
+
+void Fail(const char *Where) {
+  const char *Error = cg_get_error();
+  std::fprintf(stderr, "%s", Where);
+  if (Error && Error[0] != '\0') {
+    std::fprintf(stderr, ": %s", Error);
+  }
+  std::fprintf(stderr, "\n");
+  std::fflush(stderr);
+  cg_error_print();
+  std::exit(1);
+}
+
+void Check(int ErrorCode, const char *Where) {
+  if (ErrorCode != CG_OK) {
+    Fail(Where);
+  }
+}
+
+CgnsData MakeInputData() {
+
+  CgnsData Data;
+  Data.BaseName = "Base";
+  Data.ZoneName = "Zone";
+
+  int iPoint = 0;
+  for (int k = 0; k < Nk; ++k) {
+    for (int j = 0; j < Nj; ++j) {
+      for (int i = 0; i < Ni; ++i, ++iPoint) {
+        Data.X[iPoint] = static_cast<double>(i);
+        Data.Y[iPoint] = static_cast<double>(j);
+        Data.Z[iPoint] = static_cast<double>(k);
+      }
+    }
+  }
+
+  return Data;
+
+}
+
+CgnsData TransformData(const CgnsData &Input) {
+
+  CgnsData Output = Input;
+  for (int iPoint = 0; iPoint < NumPoints; ++iPoint) {
+    Output.X[iPoint] = Input.X[iPoint] + 1.0;
+    Output.Y[iPoint] = Input.Y[iPoint] + 2.0;
+    Output.Z[iPoint] = Input.Z[iPoint] + 0.5;
+  }
+  return Output;
+
+}
+
+void WriteStructuredFile(const char *Path, const CgnsData &Data) {
+
+  std::fprintf(stderr, "Writing CGNS file: %s\n", Path);
+
+  int File = 0;
+  int Base = 0;
+  int Zone = 0;
+  int Coord = 0;
+
+  Check(cg_open(Path, CG_MODE_WRITE, &File), "cg_open(write)");
+  Check(cg_base_write(File, Data.BaseName.c_str(), NumDims, NumDims, &Base), "cg_base_write");
+
+  const cgsize_t ZoneSize[3][3] = {
+    {Ni, Nj, Nk},
+    {Ni - 1, Nj - 1, Nk - 1},
+    {Ni, Nj, Nk}
+  };
+
+  Check(cg_zone_write(File, Base, Data.ZoneName.c_str(), reinterpret_cast<const cgsize_t *>(ZoneSize),
+    CGNS_ENUMV(Structured), &Zone), "cg_zone_write");
+
+  Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateX", Data.X.data(),
+    &Coord), "cg_coord_write(X)");
+  Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateY", Data.Y.data(),
+    &Coord), "cg_coord_write(Y)");
+  Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateZ", Data.Z.data(),
+    &Coord), "cg_coord_write(Z)");
+
+  Check(cg_close(File), "cg_close(write)");
+
+}
+
+CgnsData ReadStructuredFile(const char *Path) {
+
+  std::fprintf(stderr, "Reading CGNS file: %s\n", Path);
+  int File = 0;
+  int NumBases = 0;
+  int NumZones = 0;
+  int NumCoords = 0;
+  int CellDim = 0;
+  int PhysDim = 0;
+  cgsize_t ZoneSize[9] = {};
+  char BaseName[33] = {};
+  char ZoneName[33] = {};
+  CgnsData Data;
+
+  Check(cg_open(Path, CG_MODE_READ, &File), "cg_open(read)");
+  Check(cg_nbases(File, &NumBases), "cg_nbases");
+  if (NumBases < 1) {
+    Fail("cg_nbases: file has no bases");
+  }
+
+  Check(cg_base_read(File, 1, BaseName, &CellDim, &PhysDim), "cg_base_read");
+  Check(cg_nzones(File, 1, &NumZones), "cg_nzones");
+  if (NumZones < 1) {
+    Fail("cg_nzones: file has no zones");
+  }
+
+  Check(cg_zone_read(File, 1, 1, ZoneName, ZoneSize), "cg_zone_read");
+  Check(cg_ncoords(File, 1, 1, &NumCoords), "cg_ncoords");
+  if (NumCoords < 3) {
+    Fail("cg_ncoords: expected at least 3 coordinate arrays");
+  }
+
+  const cgsize_t RMin[3] = {1, 1, 1};
+  const cgsize_t RMax[3] = {Ni, Nj, Nk};
+
+  Data.BaseName = BaseName;
+  Data.ZoneName = ZoneName;
+  Check(cg_coord_read(File, 1, 1, "CoordinateX", CGNS_ENUMV(RealDouble), RMin, RMax,
+    Data.X.data()), "cg_coord_read(X)");
+  Check(cg_coord_read(File, 1, 1, "CoordinateY", CGNS_ENUMV(RealDouble), RMin, RMax,
+    Data.Y.data()), "cg_coord_read(Y)");
+  Check(cg_coord_read(File, 1, 1, "CoordinateZ", CGNS_ENUMV(RealDouble), RMin, RMax,
+    Data.Z.data()), "cg_coord_read(Z)");
+
+  Check(cg_close(File), "cg_close(read)");
+  return Data;
+
+}
+
+void PrintSummary(const char *Label, const char *Path, const CgnsData &Data) {
+
+  std::printf("%s: %s\n", Label, Path);
+  std::printf("  Base: %s\n", Data.BaseName.c_str());
+  std::printf("  Zone: %s\n", Data.ZoneName.c_str());
+  std::printf("  First point: (%.1f, %.1f, %.1f)\n", Data.X[0], Data.Y[0], Data.Z[0]);
+  std::printf("  Last point:  (%.1f, %.1f, %.1f)\n", Data.X[NumPoints - 1], Data.Y[NumPoints - 1],
+    Data.Z[NumPoints - 1]);
+
+}
+
+}
+
+int main(int argc, char **argv) {
+
+  MPI_Init(&argc, &argv);
+
+  int WorldRank = 0;
+  MPI_Comm_rank(MPI_COMM_WORLD, &WorldRank);
+
+  const char *InputPath = (argc > 1 ? argv[1] : "cgns-minimal-input.cgns");
+  const char *OutputPath = (argc > 2 ? argv[2] : "cgns-minimal-output.cgns");
+
+  {
+    CgnsData InputData = MakeInputData();
+    WriteStructuredFile(InputPath, InputData);
+
+    CgnsData ReadInput = ReadStructuredFile(InputPath);
+    CgnsData OutputData = TransformData(ReadInput);
+    WriteStructuredFile(OutputPath, OutputData);
+
+    if (WorldRank == 0) {
+      PrintSummary("Input", InputPath, ReadInput);
+      PrintSummary("Output", OutputPath, OutputData);
+      std::printf("Generated CGNS files using the third-party CGNS library.\n");
+    }
+  }
+
+  MPI_Finalize();
+  return 0;
+
+}
+
+#else
+
+int main(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
+
+  MPI_Init(&argc, &argv);
+  int WorldRank = 0;
+  MPI_Comm_rank(MPI_COMM_WORLD, &WorldRank);
+  if (WorldRank == 0) {
+    std::fprintf(stderr, "CGNS support is not enabled in this build.\n");
+  }
+  MPI_Finalize();
+  return 1;
+}
+
+#endif
