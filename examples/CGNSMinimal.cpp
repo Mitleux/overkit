@@ -24,12 +24,16 @@ constexpr int NumPoints = Ni * Nj * Nk;
 
 using CoordArray = std::array<double, NumPoints>;
 
+struct GridData {
+  std::string ZoneName;
+  CoordArray X{};
+  CoordArray Y{};
+  CoordArray Z{};
+};
+
 struct CgnsData {
   std::string BaseName;
-  std::string ZoneName;
-  CoordArray X;
-  CoordArray Y;
-  CoordArray Z;
+  std::array<GridData, NumGrids> Grids;
 };
 
 void Fail(const char *Where) {
