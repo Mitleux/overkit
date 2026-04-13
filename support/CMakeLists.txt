@@ -22,17 +22,10 @@ set(SOURCES
   Decomp.cpp
 )
 
-if(HAVE_CGNS)
-  list(APPEND SOURCES CGNS.cpp CGNSC.cpp)
-endif()
-
 set(HEADERS
   CommandArgs.h
   CommandArgs.hpp
   CommandArgsC.h
-  CGNS.h
-  CGNS.hpp
-  CGNSC.h
   Constants.h
   Constants.hpp
   Debug.h
@@ -47,6 +40,12 @@ set(HEADERS
 # XDMF I/O requires HDF5
 if(HAVE_HDF5)
   list(APPEND SOURCES XDMF.cpp XDMFC.cpp)
+endif()
+
+# CGNS I/O requires CGNS
+if(HAVE_CGNS)
+  list(APPEND SOURCES CGNS.cpp CGNSC.cpp)
+  list(APPEND HEADERS CGNS.h CGNS.hpp CGNSC.h)
 endif()
 
 #----------------
