@@ -222,6 +222,13 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
   auto &OverlapComponent = Domain.Component<ovk::overlap_component>(OVERLAP_ID);
   auto &ConnectivityComponent = Domain.Component<ovk::connectivity_component>(CONNECTIVITY_ID);
 
+  if (OverlapComponent.OverlapCount() == 0) {
+    Fail("overlap detection: no overlaps were detected");
+  }
+  if (ConnectivityComponent.ConnectivityCount() == 0) {
+    Fail("overlap detection: no connectivities were detected");
+  }
+
   std::printf("Overkit domain configured for two overlapping grids with geometry, state, overlap, and connectivity.\n");
   std::printf("  Overlap records: %d (local M: %d, local N: %d)\n", OverlapComponent.OverlapCount(),
     OverlapComponent.LocalOverlapMCount(), OverlapComponent.LocalOverlapNCount());
@@ -229,6 +236,12 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
     const ovk::overlap_n &Overlap = OverlapComponent.OverlapN(OverlapID);
     std::printf("    overlap %d -> %d: %lld receiver points\n", OverlapID(0), OverlapID(1),
       Overlap.Size());
+    if (Overlap.Size() > 0) {
+      const ovk::array<int,2> &Points = Overlap.Points();
+      const ovk::array<int,2> &Sources = Overlap.Sources();
+      std::printf("      first receiver point: (%d, %d, %d) from source (%d, %d, %d)\n",
+        Points(0,0), Points(1,0), Points(2,0), Sources(0,0), Sources(1,0), Sources(2,0));
+    }
   }
   std::printf("  Connectivity records: %d (local M: %d, local N: %d)\n",
     ConnectivityComponent.ConnectivityCount(), ConnectivityComponent.LocalConnectivityMCount(),
@@ -237,6 +250,12 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
     const ovk::connectivity_n &Connectivity = ConnectivityComponent.ConnectivityN(ConnectivityID);
     std::printf("    connectivity %d -> %d: %lld receiver points\n", ConnectivityID(0),
       ConnectivityID(1), Connectivity.Size());
+    if (Connectivity.Size() > 0) {
+      const ovk::array<int,2> &Points = Connectivity.Points();
+      const ovk::array<int,2> &Sources = Connectivity.Sources();
+      std::printf("      first receiver point: (%d, %d, %d) from source (%d, %d, %d)\n",
+        Points(0,0), Points(1,0), Points(2,0), Sources(0,0), Sources(1,0), Sources(2,0));
+    }
   }
 
 }
