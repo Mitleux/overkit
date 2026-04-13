@@ -125,12 +125,6 @@ foreach(EXAMPLE ${C_TARGETS} ${CXX_TARGETS})
     target_link_libraries(${EXAMPLE} PRIVATE ${PROFILE_EXE_LINKER_FLAGS})
   endif()
 
-  # MPI
-  if(EXTERNAL_MPI)
-    target_include_directories(${EXAMPLE} SYSTEM PRIVATE ${MPI_INCLUDES})
-    target_link_libraries(${EXAMPLE} PRIVATE ${MPI_LIBS})
-  endif()
-
   # C math library
   target_link_libraries(${EXAMPLE} PRIVATE ${C_MATH_LIBRARY})
 
@@ -139,6 +133,14 @@ foreach(EXAMPLE ${C_TARGETS} ${CXX_TARGETS})
 
   # Support library
   target_link_libraries(${EXAMPLE} PRIVATE support)
+
+  # MPI (link last so static-library dependencies resolve correctly)
+  if(EXTERNAL_MPI)
+    target_include_directories(${EXAMPLE} SYSTEM PRIVATE ${MPI_INCLUDES})
+    target_link_libraries(${EXAMPLE} PRIVATE ${MPI_LIBS})
+  elseif(WIN32 AND COMPILER_BUILT_IN_MPI)
+    target_link_libraries(${EXAMPLE} PRIVATE msmpi)
+  endif()
 
 endforeach()
 
