@@ -179,6 +179,56 @@ void PrintStateFlagSummary(const ovk::state_component &StateComponent, int GridI
 
 }
 
+void PrintReceiverSelectionSummary(const ovk::state_component &StateComponent, int GridID,
+  const char *ZoneName) {
+
+  const ovk::state &State = StateComponent.State(GridID);
+  const ovk::distributed_field<ovk::state_flags> &Flags = State.Flags();
+  const ovk::range &LocalRange = State.Grid().LocalRange();
+
+  long long NumFringe = 0;
+  long long NumOuterFringe = 0;
+  long long NumInnerFringe = 0;
+  long long NumOccluded = 0;
+  long long NumReceivers = 0;
+  long long NumOrphans = 0;
+
+  for (int k = LocalRange.Begin(2); k < LocalRange.End(2); ++k) {
+    for (int j = LocalRange.Begin(1); j < LocalRange.End(1); ++j) {
+      for (int i = LocalRange.Begin(0); i < LocalRange.End(0); ++i) {
+        ovk::state_flags PointFlags = Flags(i,j,k);
+        if ((PointFlags & ovk::state_flags::FRINGE) != ovk::state_flags::NONE) {
+          ++NumFringe;
+        }
+        if ((PointFlags & ovk::state_flags::OUTER_FRINGE) != ovk::state_flags::NONE) {
+          ++NumOuterFringe;
+        }
+        if ((PointFlags & ovk::state_flags::INNER_FRINGE) != ovk::state_flags::NONE) {
+          ++NumInnerFringe;
+        }
+        if ((PointFlags & ovk::state_flags::OCCLUDED) != ovk::state_flags::NONE) {
+          ++NumOccluded;
+        }
+        if ((PointFlags & ovk::state_flags::RECEIVER) != ovk::state_flags::NONE) {
+          ++NumReceivers;
+        }
+        if ((PointFlags & ovk::state_flags::ORPHAN) != ovk::state_flags::NONE) {
+          ++NumOrphans;
+        }
+      }
+    }
+  }
+
+  std::printf("  Receiver selection summary for %s:\n", ZoneName);
+  std::printf("    fringe points: %lld\n", NumFringe);
+  std::printf("    outer fringe points: %lld\n", NumOuterFringe);
+  std::printf("    inner fringe points: %lld\n", NumInnerFringe);
+  std::printf("    occluded points: %lld\n", NumOccluded);
+  std::printf("    receiver points: %lld\n", NumReceivers);
+  std::printf("    orphan points: %lld\n", NumOrphans);
+
+}
+
 void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
 
   auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
@@ -300,6 +350,8 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
 
   PrintStateFlagSummary(StateComponent, 1, Data.Grids[0].ZoneName.c_str());
   PrintStateFlagSummary(StateComponent, 2, Data.Grids[1].ZoneName.c_str());
+  PrintReceiverSelectionSummary(StateComponent, 1, Data.Grids[0].ZoneName.c_str());
+  PrintReceiverSelectionSummary(StateComponent, 2, Data.Grids[1].ZoneName.c_str());
 
 }
 
