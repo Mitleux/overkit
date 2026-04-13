@@ -17,9 +17,10 @@
 namespace {
 
 constexpr int NumDims = 3;
-constexpr int Ni = 2;
-constexpr int Nj = 2;
-constexpr int Nk = 2;
+constexpr int NumGrids = 2;
+constexpr int Ni = 8;
+constexpr int Nj = 6;
+constexpr int Nk = 4;
 constexpr int NumPoints = Ni * Nj * Nk;
 
 using CoordArray = std::array<double, NumPoints>;
