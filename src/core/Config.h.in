@@ -18,5 +18,6 @@
 #cmakedefine OVK_HAVE_MPI_IBARRIER
 #cmakedefine OVK_HAVE_OPENMP
 #cmakedefine OVK_HAVE_HDF5
+#cmakedefine OVK_HAVE_CGNS
 
 #endif

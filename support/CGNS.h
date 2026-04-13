@@ -12,8 +12,6 @@ extern "C" {
 
 #ifdef OVK_HAVE_CGNS
 
-#define OVK_HAVE_CGNS 1
-
 typedef enum {
   SUPPORT_CGNS_ERROR_NONE = 0,
   SUPPORT_CGNS_ERROR_FILE_CREATE,
