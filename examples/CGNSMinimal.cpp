@@ -89,10 +89,12 @@ CgnsData MakeInputData() {
 CgnsData TransformData(const CgnsData &Input) {
 
   CgnsData Output = Input;
-  for (int iPoint = 0; iPoint < NumPoints; ++iPoint) {
-    Output.X[iPoint] = Input.X[iPoint] + 1.0;
-    Output.Y[iPoint] = Input.Y[iPoint] + 2.0;
-    Output.Z[iPoint] = Input.Z[iPoint] + 0.5;
+  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    for (int iPoint = 0; iPoint < NumPoints; ++iPoint) {
+      Output.Grids[iGrid].X[iPoint] = Input.Grids[iGrid].X[iPoint] + 0.1;
+      Output.Grids[iGrid].Y[iPoint] = Input.Grids[iGrid].Y[iPoint] + 0.2;
+      Output.Grids[iGrid].Z[iPoint] = Input.Grids[iGrid].Z[iPoint] + 0.05;
+    }
   }
   return Output;
 
