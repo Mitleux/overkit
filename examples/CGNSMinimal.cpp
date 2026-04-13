@@ -120,9 +120,13 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
 
   constexpr int GEOMETRY_ID = 1;
   constexpr int STATE_ID = 2;
+  constexpr int OVERLAP_ID = 3;
+  constexpr int CONNECTIVITY_ID = 4;
 
   Domain.CreateComponent<ovk::geometry_component>(GEOMETRY_ID);
   Domain.CreateComponent<ovk::state_component>(STATE_ID);
+  Domain.CreateComponent<ovk::overlap_component>(OVERLAP_ID);
+  Domain.CreateComponent<ovk::connectivity_component>(CONNECTIVITY_ID);
 
   auto GeometryComponentHandle = Domain.EditComponent<ovk::geometry_component>(GEOMETRY_ID);
   ovk::geometry_component &GeometryComponent = *GeometryComponentHandle;
@@ -161,6 +165,30 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
       }
     }
   }
+
+  ovk::assembler Assembler = ovk::CreateAssembler(Context);
+  Assembler.Bind(Domain, ovk::assembler::bindings()
+    .SetGeometryComponentID(GEOMETRY_ID)
+    .SetStateComponentID(STATE_ID)
+    .SetOverlapComponentID(OVERLAP_ID)
+    .SetConnectivityComponentID(CONNECTIVITY_ID)
+  );
+
+  {
+    auto OptionsHandle = Assembler.EditOptions();
+    ovk::assembler::options &Options = *OptionsHandle;
+    Options.SetOverlappable({1,1}, false);
+    Options.SetInferBoundaries(1, true);
+    Options.SetCutBoundaryHoles({1,1}, false);
+    Options.SetOccludes({1,1}, ovk::occludes::NONE);
+    Options.SetEdgePadding({1,1}, 0);
+    Options.SetEdgeSmoothing(1, 0);
+    Options.SetConnectionType({1,1}, ovk::connection_type::LINEAR);
+    Options.SetFringeSize(1, 0);
+    Options.SetMinimizeOverlap({1,1}, false);
+  }
+
+  Assembler.Assemble();
 
   std::printf("Overkit domain configured for grid %s with geometry and boundary state.\n",
     Data.ZoneName.c_str());
