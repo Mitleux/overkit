@@ -326,10 +326,13 @@ void PrintSummary(const char *Label, const char *Path, const CgnsData &Data) {
 
   std::printf("%s: %s\n", Label, Path);
   std::printf("  Base: %s\n", Data.BaseName.c_str());
-  std::printf("  Zone: %s\n", Data.ZoneName.c_str());
-  std::printf("  First point: (%.1f, %.1f, %.1f)\n", Data.X[0], Data.Y[0], Data.Z[0]);
-  std::printf("  Last point:  (%.1f, %.1f, %.1f)\n", Data.X[NumPoints - 1], Data.Y[NumPoints - 1],
-    Data.Z[NumPoints - 1]);
+  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    const GridData &Grid = Data.Grids[iGrid];
+    std::printf("  Zone %d: %s\n", iGrid + 1, Grid.ZoneName.c_str());
+    std::printf("    First point: (%.1f, %.1f, %.1f)\n", Grid.X[0], Grid.Y[0], Grid.Z[0]);
+    std::printf("    Last point:  (%.1f, %.1f, %.1f)\n", Grid.X[NumPoints - 1], Grid.Y[NumPoints - 1],
+      Grid.Z[NumPoints - 1]);
+  }
 
 }
 
