@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #ifdef OVK_HAVE_CGNS
 
@@ -269,7 +270,65 @@ void PrintDonorSelectionSummary(const ovk::connectivity_component &ConnectivityC
 
 }
 
-void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
+void WriteStateResultFile(const char *Path, const CgnsData &Data,
+  const ovk::state_component &StateComponent) {
+
+  std::fprintf(stderr, "Writing assembled state CGNS file: %s\n", Path);
+
+  int File = 0;
+  int Base = 0;
+  int Zone = 0;
+  int Coord = 0;
+  int Sol = 0;
+  int Field = 0;
+
+  Check(cg_open(Path, CG_MODE_WRITE, &File), "cg_open(state write)");
+  Check(cg_base_write(File, Data.BaseName.c_str(), NumDims, NumDims, &Base), "cg_base_write");
+
+  const cgsize_t ZoneSize[3][3] = {
+    {Ni, Nj, Nk},
+    {Ni - 1, Nj - 1, Nk - 1},
+    {Ni, Nj, Nk}
+  };
+
+  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    Check(cg_zone_write(File, Base, Data.Grids[iGrid].ZoneName.c_str(),
+      reinterpret_cast<const cgsize_t *>(ZoneSize), CGNS_ENUMV(Structured), &Zone),
+      "cg_zone_write");
+
+    Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateX",
+      Data.Grids[iGrid].X.data(), &Coord), "cg_coord_write(X)");
+    Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateY",
+      Data.Grids[iGrid].Y.data(), &Coord), "cg_coord_write(Y)");
+    Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateZ",
+      Data.Grids[iGrid].Z.data(), &Coord), "cg_coord_write(Z)");
+
+    Check(cg_sol_write(File, Base, Zone, "OverkitState", CGNS_ENUMV(Vertex), &Sol),
+      "cg_sol_write");
+
+    const ovk::state &State = StateComponent.State(iGrid + 1);
+    const ovk::distributed_field<ovk::state_flags> &Flags = State.Flags();
+    const ovk::range &LocalRange = State.Grid().LocalRange();
+    std::vector<int> StateFlags(NumPoints);
+
+    int iPoint = 0;
+    for (int k = LocalRange.Begin(2); k < LocalRange.End(2); ++k) {
+      for (int j = LocalRange.Begin(1); j < LocalRange.End(1); ++j) {
+        for (int i = LocalRange.Begin(0); i < LocalRange.End(0); ++i, ++iPoint) {
+          StateFlags[iPoint] = static_cast<int>(Flags(i,j,k));
+        }
+      }
+    }
+
+    Check(cg_field_write(File, Base, Zone, Sol, CGNS_ENUMV(Integer), "StateFlags",
+      StateFlags.data(), &Field), "cg_field_write(StateFlags)");
+  }
+
+  Check(cg_close(File), "cg_close(state write)");
+
+}
+
+void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *StateOutputPath) {
 
   auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
     .SetComm(Comm)
@@ -396,6 +455,8 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
   PrintDonorSelectionSummary(ConnectivityComponent, 1, Data.Grids[0].ZoneName.c_str());
   PrintDonorSelectionSummary(ConnectivityComponent, 2, Data.Grids[1].ZoneName.c_str());
 
+  WriteStateResultFile(StateOutputPath, Data, StateComponent);
+
 }
 
 void WriteStructuredFile(const char *Path, const CgnsData &Data) {
@@ -510,13 +571,14 @@ int main(int argc, char **argv) {
 
   const char *InputPath = (argc > 1 ? argv[1] : "cgns-minimal-input.cgns");
   const char *OutputPath = (argc > 2 ? argv[2] : "cgns-minimal-output.cgns");
+  const char *StateOutputPath = (argc > 3 ? argv[3] : "cgns-minimal-state.cgns");
 
   {
     CgnsData InputData = MakeInputData();
     WriteStructuredFile(InputPath, InputData);
 
     CgnsData ReadInput = ReadStructuredFile(InputPath);
-    ConfigureOverkitDomain(ReadInput, MPI_COMM_WORLD);
+    ConfigureOverkitDomain(ReadInput, MPI_COMM_WORLD, StateOutputPath);
     CgnsData OutputData = TransformData(ReadInput);
     WriteStructuredFile(OutputPath, OutputData);
 
