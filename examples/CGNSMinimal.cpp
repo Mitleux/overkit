@@ -295,27 +295,30 @@ CgnsData ReadStructuredFile(const char *Path) {
 
   Check(cg_base_read(File, 1, BaseName, &CellDim, &PhysDim), "cg_base_read");
   Check(cg_nzones(File, 1, &NumZones), "cg_nzones");
-  if (NumZones < 1) {
-    Fail("cg_nzones: file has no zones");
+  if (NumZones < NumGrids) {
+    Fail("cg_nzones: file has fewer than two zones");
   }
 
-  Check(cg_zone_read(File, 1, 1, ZoneName, ZoneSize), "cg_zone_read");
-  Check(cg_ncoords(File, 1, 1, &NumCoords), "cg_ncoords");
-  if (NumCoords < 3) {
-    Fail("cg_ncoords: expected at least 3 coordinate arrays");
-  }
+  Data.BaseName = BaseName;
 
   const cgsize_t RMin[3] = {1, 1, 1};
   const cgsize_t RMax[3] = {Ni, Nj, Nk};
 
-  Data.BaseName = BaseName;
-  Data.ZoneName = ZoneName;
-  Check(cg_coord_read(File, 1, 1, "CoordinateX", CGNS_ENUMV(RealDouble), RMin, RMax,
-    Data.X.data()), "cg_coord_read(X)");
-  Check(cg_coord_read(File, 1, 1, "CoordinateY", CGNS_ENUMV(RealDouble), RMin, RMax,
-    Data.Y.data()), "cg_coord_read(Y)");
-  Check(cg_coord_read(File, 1, 1, "CoordinateZ", CGNS_ENUMV(RealDouble), RMin, RMax,
-    Data.Z.data()), "cg_coord_read(Z)");
+  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    Check(cg_zone_read(File, 1, iGrid + 1, ZoneName, ZoneSize), "cg_zone_read");
+    Check(cg_ncoords(File, 1, iGrid + 1, &NumCoords), "cg_ncoords");
+    if (NumCoords < 3) {
+      Fail("cg_ncoords: expected at least 3 coordinate arrays");
+    }
+
+    Data.Grids[iGrid].ZoneName = ZoneName;
+    Check(cg_coord_read(File, 1, iGrid + 1, "CoordinateX", CGNS_ENUMV(RealDouble), RMin, RMax,
+      Data.Grids[iGrid].X.data()), "cg_coord_read(X)");
+    Check(cg_coord_read(File, 1, iGrid + 1, "CoordinateY", CGNS_ENUMV(RealDouble), RMin, RMax,
+      Data.Grids[iGrid].Y.data()), "cg_coord_read(Y)");
+    Check(cg_coord_read(File, 1, iGrid + 1, "CoordinateZ", CGNS_ENUMV(RealDouble), RMin, RMax,
+      Data.Grids[iGrid].Z.data()), "cg_coord_read(Z)");
+  }
 
   Check(cg_close(File), "cg_close(read)");
   return Data;
