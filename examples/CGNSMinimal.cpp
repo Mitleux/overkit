@@ -139,6 +139,46 @@ void FillGridGeometryAndState(ovk::geometry_component &GeometryComponent,
 
 }
 
+void PrintStateFlagSummary(const ovk::state_component &StateComponent, int GridID,
+  const char *ZoneName) {
+
+  const ovk::state &State = StateComponent.State(GridID);
+  const ovk::distributed_field<ovk::state_flags> &Flags = State.Flags();
+  const ovk::range &LocalRange = State.Grid().LocalRange();
+
+  long long NumBoundaryHoles = 0;
+  long long NumInferredBoundaries = 0;
+  long long NumOverlapped = 0;
+  long long NumOrphans = 0;
+
+  for (int k = LocalRange.Begin(2); k < LocalRange.End(2); ++k) {
+    for (int j = LocalRange.Begin(1); j < LocalRange.End(1); ++j) {
+      for (int i = LocalRange.Begin(0); i < LocalRange.End(0); ++i) {
+        ovk::state_flags PointFlags = Flags(i,j,k);
+        if ((PointFlags & ovk::state_flags::BOUNDARY_HOLE) != ovk::state_flags::NONE) {
+          ++NumBoundaryHoles;
+        }
+        if ((PointFlags & ovk::state_flags::INFERRED_DOMAIN_BOUNDARY) != ovk::state_flags::NONE) {
+          ++NumInferredBoundaries;
+        }
+        if ((PointFlags & ovk::state_flags::OVERLAPPED) != ovk::state_flags::NONE) {
+          ++NumOverlapped;
+        }
+        if ((PointFlags & ovk::state_flags::ORPHAN) != ovk::state_flags::NONE) {
+          ++NumOrphans;
+        }
+      }
+    }
+  }
+
+  std::printf("  State summary for %s:\n", ZoneName);
+  std::printf("    boundary holes: %lld\n", NumBoundaryHoles);
+  std::printf("    inferred boundaries: %lld\n", NumInferredBoundaries);
+  std::printf("    overlapped points: %lld\n", NumOverlapped);
+  std::printf("    orphan points: %lld\n", NumOrphans);
+
+}
+
 void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
 
   auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
@@ -257,6 +297,9 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
         Points(0,0), Points(1,0), Points(2,0), Sources(0,0), Sources(1,0), Sources(2,0));
     }
   }
+
+  PrintStateFlagSummary(StateComponent, 1, Data.Grids[0].ZoneName.c_str());
+  PrintStateFlagSummary(StateComponent, 2, Data.Grids[1].ZoneName.c_str());
 
 }
 
