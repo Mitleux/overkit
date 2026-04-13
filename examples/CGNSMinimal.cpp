@@ -256,15 +256,18 @@ void WriteStructuredFile(const char *Path, const CgnsData &Data) {
     {Ni, Nj, Nk}
   };
 
-  Check(cg_zone_write(File, Base, Data.ZoneName.c_str(), reinterpret_cast<const cgsize_t *>(ZoneSize),
-    CGNS_ENUMV(Structured), &Zone), "cg_zone_write");
+  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    Check(cg_zone_write(File, Base, Data.Grids[iGrid].ZoneName.c_str(),
+      reinterpret_cast<const cgsize_t *>(ZoneSize), CGNS_ENUMV(Structured), &Zone),
+      "cg_zone_write");
 
-  Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateX", Data.X.data(),
-    &Coord), "cg_coord_write(X)");
-  Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateY", Data.Y.data(),
-    &Coord), "cg_coord_write(Y)");
-  Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateZ", Data.Z.data(),
-    &Coord), "cg_coord_write(Z)");
+    Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateX",
+      Data.Grids[iGrid].X.data(), &Coord), "cg_coord_write(X)");
+    Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateY",
+      Data.Grids[iGrid].Y.data(), &Coord), "cg_coord_write(Y)");
+    Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateZ",
+      Data.Grids[iGrid].Z.data(), &Coord), "cg_coord_write(Z)");
+  }
 
   Check(cg_close(File), "cg_close(write)");
 
