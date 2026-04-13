@@ -56,7 +56,8 @@ void Check(int ErrorCode, const char *Where) {
   }
 }
 
-GridData MakeGridData(const std::string &ZoneName, double XOffset) {
+GridData MakeGridData(const std::string &ZoneName, double XOffset, double YOffset,
+  double ZOffset) {
 
   GridData Data;
   Data.ZoneName = ZoneName;
@@ -66,8 +67,8 @@ GridData MakeGridData(const std::string &ZoneName, double XOffset) {
     for (int j = 0; j < Nj; ++j) {
       for (int i = 0; i < Ni; ++i, ++iPoint) {
         Data.X[iPoint] = static_cast<double>(i) + XOffset;
-        Data.Y[iPoint] = static_cast<double>(j);
-        Data.Z[iPoint] = static_cast<double>(k);
+        Data.Y[iPoint] = static_cast<double>(j) + YOffset;
+        Data.Z[iPoint] = static_cast<double>(k) + ZOffset;
       }
     }
   }
@@ -80,8 +81,8 @@ CgnsData MakeInputData() {
 
   CgnsData Data;
   Data.BaseName = "Base";
-  Data.Grids[0] = MakeGridData("Left", 0.0);
-  Data.Grids[1] = MakeGridData("Right", 2.0);
+  Data.Grids[0] = MakeGridData("Left", 0.0, 0.0, 0.0);
+  Data.Grids[1] = MakeGridData("Right", 2.0, 0.0, 0.0);
 
   return Data;
 
