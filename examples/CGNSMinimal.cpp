@@ -87,6 +87,45 @@ CgnsData TransformData(const CgnsData &Input) {
 
 }
 
+void FillGridGeometryAndState(ovk::geometry_component &GeometryComponent,
+  ovk::state_component &StateComponent, int GridID, const GridData &Data) {
+
+  GeometryComponent.CreateGeometry(GridID, ovk::optional<ovk::geometry::params>(ovk::geometry::params()
+    .SetType(ovk::geometry_type::CURVILINEAR)
+  ));
+
+  StateComponent.CreateState(GridID);
+
+  auto GeometryHandle = GeometryComponent.EditGeometry(GridID);
+  ovk::geometry &Geometry = *GeometryHandle;
+  auto CoordsHandle = Geometry.EditCoords();
+  ovk::array<ovk::distributed_field<double>> &Coords = *CoordsHandle;
+
+  int iPoint = 0;
+  for (int k = 0; k < Nk; ++k) {
+    for (int j = 0; j < Nj; ++j) {
+      for (int i = 0; i < Ni; ++i, ++iPoint) {
+        Coords(0)(i,j,k) = Data.X[iPoint];
+        Coords(1)(i,j,k) = Data.Y[iPoint];
+        Coords(2)(i,j,k) = Data.Z[iPoint];
+      }
+    }
+  }
+
+  auto StateHandle = StateComponent.EditState(GridID);
+  ovk::distributed_field<ovk::state_flags> &Flags = *StateHandle->EditFlags();
+  for (int k = 0; k < Nk; ++k) {
+    for (int j = 0; j < Nj; ++j) {
+      for (int i = 0; i < Ni; ++i) {
+        if (i == 0 || j == 0 || k == 0 || i == Ni-1 || j == Nj-1 || k == Nk-1) {
+          Flags(i,j,k) |= ovk::state_flags::DOMAIN_BOUNDARY;
+        }
+      }
+    }
+  }
+
+}
+
 void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm) {
 
   auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
