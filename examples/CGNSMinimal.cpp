@@ -76,6 +76,17 @@ CgnsData MakeInputData() {
 
 }
 
+CgnsData MakeInputData() {
+
+  CgnsData Data;
+  Data.BaseName = "Base";
+  Data.Grids[0] = MakeGridData("Left", 0.0);
+  Data.Grids[1] = MakeGridData("Right", 2.0);
+
+  return Data;
+
+}
+
 CgnsData TransformData(const CgnsData &Input) {
 
   CgnsData Output = Input;
