@@ -154,6 +154,18 @@ Some examples can write out grid files in XDMF format for visualization in tools
 This requires building with HDF5 support. HDF5 support will be automatically enabled if CMake can
 find an HDF5 installation on your machine.
 
+When running an XDMF-enabled example on Windows, make sure the runtime `PATH` finds the same
+HDF5 installation that was used at build time. In the validated MinGW setup, the required order
+was:
+
+1. `D:/Users/ZIN/anaconda3/Library/bin`
+2. `D:/MinGW/x86_64-14.2.0-release-posix-seh-ucrt-rt_v12-rev2/mingw64/bin`
+3. `C:/Program Files/Microsoft MPI/Bin`
+
+The HDF5 DLLs must be found from the Anaconda `Library/bin` directory before any other HDF5
+runtime directories such as Tecplot, Tcl, or ParaView. Otherwise, the example can load a
+different `hdf5.dll` and report a version mismatch at startup.
+
 # C API
 
 The documentation below uses Overkit's primary C++ API. However, a C API is also provided. See
