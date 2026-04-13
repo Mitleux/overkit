@@ -19,18 +19,18 @@ namespace {
 
 constexpr int NumDims = 3;
 constexpr int NumGrids = 2;
-constexpr int Ni = 8;
-constexpr int Nj = 6;
-constexpr int Nk = 4;
-constexpr int NumPoints = Ni * Nj * Nk;
+using GridSize = std::array<int,3>;
 
-using CoordArray = std::array<double, NumPoints>;
+long long NumPoints(const GridSize &Size) {
+  return (long long)Size[0] * (long long)Size[1] * (long long)Size[2];
+}
 
 struct GridData {
   std::string ZoneName;
-  CoordArray X{};
-  CoordArray Y{};
-  CoordArray Z{};
+  GridSize Size = {{0,0,0}};
+  std::vector<double> X;
+  std::vector<double> Y;
+  std::vector<double> Z;
 };
 
 struct CgnsData {
@@ -56,16 +56,22 @@ void Check(int ErrorCode, const char *Where) {
   }
 }
 
-GridData MakeGridData(const std::string &ZoneName, double XOffset, double YOffset,
-  double ZOffset) {
+GridData MakeGridData(const std::string &ZoneName, const GridSize &Size, double XOffset,
+  double YOffset, double ZOffset) {
 
   GridData Data;
   Data.ZoneName = ZoneName;
+  Data.Size = Size;
+
+  long long Count = NumPoints(Size);
+  Data.X.resize((size_t)Count);
+  Data.Y.resize((size_t)Count);
+  Data.Z.resize((size_t)Count);
 
   int iPoint = 0;
-  for (int k = 0; k < Nk; ++k) {
-    for (int j = 0; j < Nj; ++j) {
-      for (int i = 0; i < Ni; ++i, ++iPoint) {
+  for (int k = 0; k < Size[2]; ++k) {
+    for (int j = 0; j < Size[1]; ++j) {
+      for (int i = 0; i < Size[0]; ++i, ++iPoint) {
         Data.X[iPoint] = static_cast<double>(i) + XOffset;
         Data.Y[iPoint] = static_cast<double>(j) + YOffset;
         Data.Z[iPoint] = static_cast<double>(k) + ZOffset;
@@ -81,8 +87,8 @@ CgnsData MakeInputData() {
 
   CgnsData Data;
   Data.BaseName = "Base";
-  Data.Grids[0] = MakeGridData("Left", 0.0, 0.0, 0.0);
-  Data.Grids[1] = MakeGridData("Right", 2.0, 0.0, 0.0);
+  Data.Grids[0] = MakeGridData("Left", {{10,8,6}}, 0.0, 0.0, 0.0);
+  Data.Grids[1] = MakeGridData("Right", {{6,4,4}}, 2.0, 1.0, 1.0);
 
   return Data;
 
@@ -92,7 +98,8 @@ CgnsData TransformData(const CgnsData &Input) {
 
   CgnsData Output = Input;
   for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
-    for (int iPoint = 0; iPoint < NumPoints; ++iPoint) {
+    long long Count = NumPoints(Input.Grids[iGrid].Size);
+    for (long long iPoint = 0; iPoint < Count; ++iPoint) {
       Output.Grids[iGrid].X[iPoint] = Input.Grids[iGrid].X[iPoint] + 0.1;
       Output.Grids[iGrid].Y[iPoint] = Input.Grids[iGrid].Y[iPoint] + 0.2;
       Output.Grids[iGrid].Z[iPoint] = Input.Grids[iGrid].Z[iPoint] + 0.05;
@@ -117,9 +124,9 @@ void FillGridGeometryAndState(ovk::geometry_component &GeometryComponent,
   ovk::array<ovk::distributed_field<double>> &Coords = *CoordsHandle;
 
   int iPoint = 0;
-  for (int k = 0; k < Nk; ++k) {
-    for (int j = 0; j < Nj; ++j) {
-      for (int i = 0; i < Ni; ++i, ++iPoint) {
+  for (int k = 0; k < Data.Size[2]; ++k) {
+    for (int j = 0; j < Data.Size[1]; ++j) {
+      for (int i = 0; i < Data.Size[0]; ++i, ++iPoint) {
         Coords(0)(i,j,k) = Data.X[iPoint];
         Coords(1)(i,j,k) = Data.Y[iPoint];
         Coords(2)(i,j,k) = Data.Z[iPoint];
@@ -129,10 +136,11 @@ void FillGridGeometryAndState(ovk::geometry_component &GeometryComponent,
 
   auto StateHandle = StateComponent.EditState(GridID);
   ovk::distributed_field<ovk::state_flags> &Flags = *StateHandle->EditFlags();
-  for (int k = 0; k < Nk; ++k) {
-    for (int j = 0; j < Nj; ++j) {
-      for (int i = 0; i < Ni; ++i) {
-        if (i == 0 || j == 0 || k == 0 || i == Ni-1 || j == Nj-1 || k == Nk-1) {
+  for (int k = 0; k < Data.Size[2]; ++k) {
+    for (int j = 0; j < Data.Size[1]; ++j) {
+      for (int i = 0; i < Data.Size[0]; ++i) {
+        if (i == 0 || j == 0 || k == 0 || i == Data.Size[0]-1 || j == Data.Size[1]-1 ||
+          k == Data.Size[2]-1) {
           Flags(i,j,k) |= ovk::state_flags::DOMAIN_BOUNDARY;
         }
       }
@@ -286,15 +294,15 @@ void WriteStateResultFile(const char *Path, const CgnsData &Data,
   Check(cg_open(Path, CG_MODE_WRITE, &File), "cg_open(state write)");
   Check(cg_base_write(File, Data.BaseName.c_str(), NumDims, NumDims, &Base), "cg_base_write");
 
-  const cgsize_t ZoneSize[3][3] = {
-    {Ni, Nj, Nk},
-    {Ni - 1, Nj - 1, Nk - 1},
-    {Ni, Nj, Nk}
-  };
-
   for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    const GridData &Grid = Data.Grids[iGrid];
+    const cgsize_t GridZoneSize[3][3] = {
+      {Grid.Size[0], Grid.Size[1], Grid.Size[2]},
+      {Grid.Size[0] - 1, Grid.Size[1] - 1, Grid.Size[2] - 1},
+      {Grid.Size[0], Grid.Size[1], Grid.Size[2]}
+    };
     Check(cg_zone_write(File, Base, Data.Grids[iGrid].ZoneName.c_str(),
-      reinterpret_cast<const cgsize_t *>(ZoneSize), CGNS_ENUMV(Structured), &Zone),
+      reinterpret_cast<const cgsize_t *>(GridZoneSize), CGNS_ENUMV(Structured), &Zone),
       "cg_zone_write");
 
     Check(cg_coord_write(File, Base, Zone, CGNS_ENUMV(RealDouble), "CoordinateX",
@@ -310,7 +318,7 @@ void WriteStateResultFile(const char *Path, const CgnsData &Data,
     const ovk::state &State = StateComponent.State(iGrid + 1);
     const ovk::distributed_field<ovk::state_flags> &Flags = State.Flags();
     const ovk::range &LocalRange = State.Grid().LocalRange();
-    std::vector<int> StateFlags(NumPoints);
+    std::vector<int> StateFlags((size_t)NumPoints(Grid.Size));
 
     int iPoint = 0;
     for (int k = LocalRange.Begin(2); k < LocalRange.End(2); ++k) {
@@ -341,20 +349,19 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     .SetComm(Comm)
   );
 
-  ovk::range GlobalRange = ovk::MakeEmptyRange(3);
-  GlobalRange.Begin(0) = 0;
-  GlobalRange.End(0) = Ni;
-  GlobalRange.Begin(1) = 0;
-  GlobalRange.End(1) = Nj;
-  GlobalRange.Begin(2) = 0;
-  GlobalRange.End(2) = Nk;
-
   ovk::array<int> GridIDs;
   GridIDs.Append(1);
   GridIDs.Append(2);
 
   ovk::array<ovk::optional<ovk::grid::params>> MaybeGridParams;
   for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    ovk::range GlobalRange = ovk::MakeEmptyRange(3);
+    GlobalRange.Begin(0) = 0;
+    GlobalRange.End(0) = Data.Grids[iGrid].Size[0];
+    GlobalRange.Begin(1) = 0;
+    GlobalRange.End(1) = Data.Grids[iGrid].Size[1];
+    GlobalRange.Begin(2) = 0;
+    GlobalRange.End(2) = Data.Grids[iGrid].Size[2];
     MaybeGridParams.Append(ovk::optional<ovk::grid::params>(Domain.MakeGridParams()
       .SetName(Data.Grids[iGrid].ZoneName)
       .SetComm(Comm)
@@ -472,13 +479,13 @@ void WriteStructuredFile(const char *Path, const CgnsData &Data) {
   Check(cg_open(Path, CG_MODE_WRITE, &File), "cg_open(write)");
   Check(cg_base_write(File, Data.BaseName.c_str(), NumDims, NumDims, &Base), "cg_base_write");
 
-  const cgsize_t ZoneSize[3][3] = {
-    {Ni, Nj, Nk},
-    {Ni - 1, Nj - 1, Nk - 1},
-    {Ni, Nj, Nk}
-  };
-
   for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    const GridData &Grid = Data.Grids[iGrid];
+    const cgsize_t ZoneSize[3][3] = {
+      {Grid.Size[0], Grid.Size[1], Grid.Size[2]},
+      {Grid.Size[0] - 1, Grid.Size[1] - 1, Grid.Size[2] - 1},
+      {Grid.Size[0], Grid.Size[1], Grid.Size[2]}
+    };
     Check(cg_zone_write(File, Base, Data.Grids[iGrid].ZoneName.c_str(),
       reinterpret_cast<const cgsize_t *>(ZoneSize), CGNS_ENUMV(Structured), &Zone),
       "cg_zone_write");
@@ -523,9 +530,6 @@ CgnsData ReadStructuredFile(const char *Path) {
 
   Data.BaseName = BaseName;
 
-  const cgsize_t RMin[3] = {1, 1, 1};
-  const cgsize_t RMax[3] = {Ni, Nj, Nk};
-
   for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
     Check(cg_zone_read(File, 1, iGrid + 1, ZoneName, ZoneSize), "cg_zone_read");
     Check(cg_ncoords(File, 1, iGrid + 1, &NumCoords), "cg_ncoords");
@@ -533,13 +537,27 @@ CgnsData ReadStructuredFile(const char *Path) {
       Fail("cg_ncoords: expected at least 3 coordinate arrays");
     }
 
-    Data.Grids[iGrid].ZoneName = ZoneName;
+    GridData &Grid = Data.Grids[iGrid];
+    Grid.ZoneName = ZoneName;
+    Grid.Size = {{int(ZoneSize[0]), int(ZoneSize[1]), int(ZoneSize[2])}};
+    long long Count = NumPoints(Grid.Size);
+    Grid.X.resize((size_t)Count);
+    Grid.Y.resize((size_t)Count);
+    Grid.Z.resize((size_t)Count);
+
+    const cgsize_t RMin[3] = {1, 1, 1};
+    const cgsize_t RMax[3] = {
+      cgsize_t(Grid.Size[0]),
+      cgsize_t(Grid.Size[1]),
+      cgsize_t(Grid.Size[2])
+    };
+
     Check(cg_coord_read(File, 1, iGrid + 1, "CoordinateX", CGNS_ENUMV(RealDouble), RMin, RMax,
-      Data.Grids[iGrid].X.data()), "cg_coord_read(X)");
+      Grid.X.data()), "cg_coord_read(X)");
     Check(cg_coord_read(File, 1, iGrid + 1, "CoordinateY", CGNS_ENUMV(RealDouble), RMin, RMax,
-      Data.Grids[iGrid].Y.data()), "cg_coord_read(Y)");
+      Grid.Y.data()), "cg_coord_read(Y)");
     Check(cg_coord_read(File, 1, iGrid + 1, "CoordinateZ", CGNS_ENUMV(RealDouble), RMin, RMax,
-      Data.Grids[iGrid].Z.data()), "cg_coord_read(Z)");
+      Grid.Z.data()), "cg_coord_read(Z)");
   }
 
   Check(cg_close(File), "cg_close(read)");
@@ -554,9 +572,11 @@ void PrintSummary(const char *Label, const char *Path, const CgnsData &Data) {
   for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
     const GridData &Grid = Data.Grids[iGrid];
     std::printf("  Zone %d: %s\n", iGrid + 1, Grid.ZoneName.c_str());
+    long long Count = NumPoints(Grid.Size);
+    std::printf("    Size: (%d, %d, %d)\n", Grid.Size[0], Grid.Size[1], Grid.Size[2]);
     std::printf("    First point: (%.1f, %.1f, %.1f)\n", Grid.X[0], Grid.Y[0], Grid.Z[0]);
-    std::printf("    Last point:  (%.1f, %.1f, %.1f)\n", Grid.X[NumPoints - 1], Grid.Y[NumPoints - 1],
-      Grid.Z[NumPoints - 1]);
+    std::printf("    Last point:  (%.1f, %.1f, %.1f)\n", Grid.X[(size_t)Count - 1],
+      Grid.Y[(size_t)Count - 1], Grid.Z[(size_t)Count - 1]);
   }
 
 }
