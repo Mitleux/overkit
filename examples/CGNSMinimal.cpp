@@ -64,10 +64,24 @@ void Check(int ErrorCode, const char *Where) {
 
 struct RunOptions {
   std::vector<std::string> InputPaths;
-  std::string OutputPath = "cgns-minimal-output.cgns";
-  std::string StateOutputPath = "cgns-minimal-state.cgns";
-  std::string CutGridOutputPath = "cgns-minimal-cut.cgns";
+  std::string OutputPath;
+  std::string StateOutputPath;
+  std::string CutGridOutputPath;
 };
+
+std::string GetPathStem(const std::string &Path) {
+  size_t SlashPos = Path.find_last_of("/\\");
+  size_t NamePos = (SlashPos == std::string::npos ? 0 : SlashPos + 1);
+  size_t DotPos = Path.find_last_of('.');
+  if (DotPos == std::string::npos || DotPos < NamePos) {
+    DotPos = Path.size();
+  }
+  return Path.substr(0, DotPos);
+}
+
+std::string MakeDerivedOutputPath(const std::string &InputPath, const char *Suffix) {
+  return GetPathStem(InputPath) + Suffix + ".cgns";
+}
 
 void PrintUsage() {
   std::fprintf(stderr,
@@ -109,6 +123,16 @@ RunOptions ParseArguments(int argc, char **argv) {
   if (Options.InputPaths.empty()) {
     PrintUsage();
     Fail("no input CGNS files were provided");
+  }
+
+  if (Options.OutputPath.empty()) {
+    Options.OutputPath = MakeDerivedOutputPath(Options.InputPaths.front(), "-output");
+  }
+  if (Options.StateOutputPath.empty()) {
+    Options.StateOutputPath = MakeDerivedOutputPath(Options.InputPaths.front(), "-state");
+  }
+  if (Options.CutGridOutputPath.empty()) {
+    Options.CutGridOutputPath = MakeDerivedOutputPath(Options.InputPaths.front(), "-cut");
   }
 
   return Options;
