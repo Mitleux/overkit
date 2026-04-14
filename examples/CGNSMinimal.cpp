@@ -737,6 +737,26 @@ CgnsData ReadStructuredFile(const char *Path) {
 
 }
 
+CgnsData ReadStructuredFiles(const std::vector<std::string> &Paths) {
+
+  CgnsData Data;
+  bool HaveBaseName = false;
+
+  for (const std::string &Path : Paths) {
+    CgnsData FileData = ReadStructuredFile(Path.c_str());
+    if (!HaveBaseName) {
+      Data.BaseName = FileData.BaseName;
+      HaveBaseName = true;
+    }
+    for (GridData &Grid : FileData.Grids) {
+      Data.Grids.push_back(std::move(Grid));
+    }
+  }
+
+  return Data;
+
+}
+
 void PrintSummary(const char *Label, const char *Path, const CgnsData &Data) {
 
   std::printf("%s: %s\n", Label, Path);
@@ -765,18 +785,18 @@ int main(int argc, char **argv) {
   RunOptions Options = ParseArguments(argc, argv);
 
   {
-    CgnsData InputData = MakeInputData();
-    WriteStructuredFile(InputPath, InputData);
-
-    CgnsData ReadInput = ReadStructuredFile(InputPath);
-    ConfigureOverkitDomain(ReadInput, MPI_COMM_WORLD, StateOutputPath, CutGridOutputPath);
-    CgnsData OutputData = TransformData(ReadInput);
-    WriteStructuredFile(OutputPath, OutputData);
+    CgnsData InputData = ReadStructuredFiles(Options.InputPaths);
+    ConfigureOverkitDomain(InputData, MPI_COMM_WORLD, Options.StateOutputPath.c_str(),
+      Options.CutGridOutputPath.c_str());
+    WriteStructuredFile(Options.OutputPath.c_str(), InputData);
 
     if (WorldRank == 0) {
-      PrintSummary("Input", InputPath, ReadInput);
-      PrintSummary("Output", OutputPath, OutputData);
-      std::printf("Generated CGNS files using the third-party CGNS library.\n");
+      for (const std::string &Path : Options.InputPaths) {
+        std::printf("Input file: %s\n", Path.c_str());
+      }
+      PrintSummary("Combined input", (Options.InputPaths.size() == 1 ? Options.InputPaths[0].c_str() : "(multiple files)"), InputData);
+      PrintSummary("Output", Options.OutputPath.c_str(), InputData);
+      std::printf("Processed existing CGNS files for overlap handling using the third-party CGNS library.\n");
     }
   }
 
