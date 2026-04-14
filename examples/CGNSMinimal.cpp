@@ -10,7 +10,9 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef OVK_HAVE_CGNS
@@ -18,7 +20,6 @@
 namespace {
 
 constexpr int NumDims = 3;
-constexpr int NumGrids = 2;
 using GridSize = std::array<int,3>;
 
 long long NumPoints(const GridSize &Size) {
@@ -35,7 +36,7 @@ struct GridData {
 
 struct CgnsData {
   std::string BaseName;
-  std::array<GridData, NumGrids> Grids;
+  std::vector<GridData> Grids;
 };
 
 struct ActiveBounds {
@@ -401,7 +402,7 @@ void WriteStateResultFile(const char *Path, const CgnsData &Data,
   Check(cg_open(Path, CG_MODE_WRITE, &File), "cg_open(state write)");
   Check(cg_base_write(File, Data.BaseName.c_str(), NumDims, NumDims, &Base), "cg_base_write");
 
-  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
     const GridData &Grid = Data.Grids[iGrid];
     const cgsize_t GridZoneSize[3][3] = {
       {Grid.Size[0], Grid.Size[1], Grid.Size[2]},
@@ -469,11 +470,12 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
   );
 
   ovk::array<int> GridIDs;
-  GridIDs.Append(1);
-  GridIDs.Append(2);
-
   ovk::array<ovk::optional<ovk::grid::params>> MaybeGridParams;
-  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
+    GridIDs.Append(int(iGrid) + 1);
+  }
+
+  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
     ovk::range GlobalRange = ovk::MakeEmptyRange(3);
     GlobalRange.Begin(0) = 0;
     GlobalRange.End(0) = Data.Grids[iGrid].Size[0];
@@ -508,8 +510,9 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
 
   auto StateComponentHandle = Domain.EditComponent<ovk::state_component>(STATE_ID);
   ovk::state_component &StateComponent = *StateComponentHandle;
-  FillGridGeometryAndState(GeometryComponent, StateComponent, 1, Data.Grids[0]);
-  FillGridGeometryAndState(GeometryComponent, StateComponent, 2, Data.Grids[1]);
+  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
+    FillGridGeometryAndState(GeometryComponent, StateComponent, int(iGrid) + 1, Data.Grids[iGrid]);
+  }
 
   ovk::assembler Assembler = ovk::CreateAssembler(Context);
   Assembler.Bind(Domain, ovk::assembler::bindings()
@@ -539,14 +542,8 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
   auto &OverlapComponent = Domain.Component<ovk::overlap_component>(OVERLAP_ID);
   auto &ConnectivityComponent = Domain.Component<ovk::connectivity_component>(CONNECTIVITY_ID);
 
-  if (OverlapComponent.OverlapCount() == 0) {
-    Fail("overlap detection: no overlaps were detected");
-  }
-  if (ConnectivityComponent.ConnectivityCount() == 0) {
-    Fail("overlap detection: no connectivities were detected");
-  }
-
-  std::printf("Overkit domain configured for two overlapping grids with geometry, state, overlap, and connectivity.\n");
+  std::printf("Overkit domain configured for %zu grid(s) with geometry, state, overlap, and connectivity.\n",
+    Data.Grids.size());
   std::printf("  Overlap records: %d (local M: %d, local N: %d)\n", OverlapComponent.OverlapCount(),
     OverlapComponent.LocalOverlapMCount(), OverlapComponent.LocalOverlapNCount());
   for (const auto &OverlapID : OverlapComponent.LocalOverlapNIDs()) {
@@ -575,12 +572,12 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     }
   }
 
-  PrintStateFlagSummary(StateComponent, 1, Data.Grids[0].ZoneName.c_str());
-  PrintStateFlagSummary(StateComponent, 2, Data.Grids[1].ZoneName.c_str());
-  PrintReceiverSelectionSummary(StateComponent, 1, Data.Grids[0].ZoneName.c_str());
-  PrintReceiverSelectionSummary(StateComponent, 2, Data.Grids[1].ZoneName.c_str());
-  PrintDonorSelectionSummary(ConnectivityComponent, 1, Data.Grids[0].ZoneName.c_str());
-  PrintDonorSelectionSummary(ConnectivityComponent, 2, Data.Grids[1].ZoneName.c_str());
+  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
+    int GridID = int(iGrid) + 1;
+    PrintStateFlagSummary(StateComponent, GridID, Data.Grids[iGrid].ZoneName.c_str());
+    PrintReceiverSelectionSummary(StateComponent, GridID, Data.Grids[iGrid].ZoneName.c_str());
+    PrintDonorSelectionSummary(ConnectivityComponent, GridID, Data.Grids[iGrid].ZoneName.c_str());
+  }
 
   WriteStateResultFile(StateOutputPath, Data, StateComponent);
   WriteCutGridFile(CutGridOutputPath, Data, StateComponent);
@@ -599,7 +596,7 @@ void WriteStructuredFile(const char *Path, const CgnsData &Data) {
   Check(cg_open(Path, CG_MODE_WRITE, &File), "cg_open(write)");
   Check(cg_base_write(File, Data.BaseName.c_str(), NumDims, NumDims, &Base), "cg_base_write");
 
-  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
     const GridData &Grid = Data.Grids[iGrid];
     const cgsize_t ZoneSize[3][3] = {
       {Grid.Size[0], Grid.Size[1], Grid.Size[2]},
@@ -644,20 +641,21 @@ CgnsData ReadStructuredFile(const char *Path) {
 
   Check(cg_base_read(File, 1, BaseName, &CellDim, &PhysDim), "cg_base_read");
   Check(cg_nzones(File, 1, &NumZones), "cg_nzones");
-  if (NumZones < NumGrids) {
-    Fail("cg_nzones: file has fewer than two zones");
+  if (NumZones < 1) {
+    Fail("cg_nzones: file has no zones");
   }
 
   Data.BaseName = BaseName;
 
-  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+  for (int iGrid = 0; iGrid < NumZones; ++iGrid) {
     Check(cg_zone_read(File, 1, iGrid + 1, ZoneName, ZoneSize), "cg_zone_read");
     Check(cg_ncoords(File, 1, iGrid + 1, &NumCoords), "cg_ncoords");
     if (NumCoords < 3) {
       Fail("cg_ncoords: expected at least 3 coordinate arrays");
     }
 
-    GridData &Grid = Data.Grids[iGrid];
+    Data.Grids.emplace_back();
+    GridData &Grid = Data.Grids.back();
     Grid.ZoneName = ZoneName;
     Grid.Size = {{int(ZoneSize[0]), int(ZoneSize[1]), int(ZoneSize[2])}};
     long long Count = NumPoints(Grid.Size);
@@ -709,9 +707,9 @@ void PrintSummary(const char *Label, const char *Path, const CgnsData &Data) {
 
   std::printf("%s: %s\n", Label, Path);
   std::printf("  Base: %s\n", Data.BaseName.c_str());
-  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
     const GridData &Grid = Data.Grids[iGrid];
-    std::printf("  Zone %d: %s\n", iGrid + 1, Grid.ZoneName.c_str());
+    std::printf("  Zone %zu: %s\n", iGrid + 1, Grid.ZoneName.c_str());
     long long Count = NumPoints(Grid.Size);
     std::printf("    Size: (%d, %d, %d)\n", Grid.Size[0], Grid.Size[1], Grid.Size[2]);
     std::printf("    First point: (%.1f, %.1f, %.1f)\n", Grid.X[0], Grid.Y[0], Grid.Z[0]);
