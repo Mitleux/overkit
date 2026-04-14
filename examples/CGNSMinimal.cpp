@@ -38,6 +38,11 @@ struct CgnsData {
   std::array<GridData, NumGrids> Grids;
 };
 
+struct ActiveBounds {
+  GridSize Begin = {{0,0,0}};
+  GridSize End = {{0,0,0}};
+};
+
 void Fail(const char *Where) {
   const char *Error = cg_get_error();
   std::fprintf(stderr, "%s", Where);
@@ -54,6 +59,108 @@ void Check(int ErrorCode, const char *Where) {
   if (ErrorCode != CG_OK) {
     Fail(Where);
   }
+}
+
+long long PointIndex(const GridSize &Size, int i, int j, int k) {
+  return (long long)k * (long long)Size[1] * (long long)Size[0] +
+    (long long)j * (long long)Size[0] + (long long)i;
+}
+
+bool IsBoundaryHole(const ovk::state_flags &Flags) {
+  return (Flags & ovk::state_flags::BOUNDARY_HOLE) != ovk::state_flags::NONE;
+}
+
+ActiveBounds GetActiveBounds(const ovk::state &State) {
+
+  const ovk::distributed_field<ovk::state_flags> &Flags = State.Flags();
+  const ovk::range &LocalRange = State.Grid().LocalRange();
+
+  ActiveBounds Bounds;
+  Bounds.Begin = {{State.Grid().GlobalRange().End(0), State.Grid().GlobalRange().End(1),
+    State.Grid().GlobalRange().End(2)}};
+  Bounds.End = {{State.Grid().GlobalRange().Begin(0), State.Grid().GlobalRange().Begin(1),
+    State.Grid().GlobalRange().Begin(2)}};
+
+  bool FoundActive = false;
+  for (int k = LocalRange.Begin(2); k < LocalRange.End(2); ++k) {
+    for (int j = LocalRange.Begin(1); j < LocalRange.End(1); ++j) {
+      for (int i = LocalRange.Begin(0); i < LocalRange.End(0); ++i) {
+        if (IsBoundaryHole(Flags(i,j,k))) continue;
+        FoundActive = true;
+        if (i < Bounds.Begin[0]) Bounds.Begin[0] = i;
+        if (j < Bounds.Begin[1]) Bounds.Begin[1] = j;
+        if (k < Bounds.Begin[2]) Bounds.Begin[2] = k;
+        if (i + 1 > Bounds.End[0]) Bounds.End[0] = i + 1;
+        if (j + 1 > Bounds.End[1]) Bounds.End[1] = j + 1;
+        if (k + 1 > Bounds.End[2]) Bounds.End[2] = k + 1;
+      }
+    }
+  }
+
+  if (!FoundActive) {
+    Fail("cannot crop grid: no active points remain after boundary hole cutting");
+  }
+
+  for (int k = LocalRange.Begin(2); k < LocalRange.End(2); ++k) {
+    for (int j = LocalRange.Begin(1); j < LocalRange.End(1); ++j) {
+      for (int i = LocalRange.Begin(0); i < LocalRange.End(0); ++i) {
+        bool Inside = i >= Bounds.Begin[0] && i < Bounds.End[0] &&
+          j >= Bounds.Begin[1] && j < Bounds.End[1] &&
+          k >= Bounds.Begin[2] && k < Bounds.End[2];
+        bool Hole = IsBoundaryHole(Flags(i,j,k));
+        if (Inside && Hole) {
+          Fail("cannot crop grid: active bounds contain boundary-hole points; structured export would be ambiguous");
+        }
+      }
+    }
+  }
+
+  return Bounds;
+
+}
+
+GridData CropGridToActiveBounds(const GridData &Input, const ovk::state &State) {
+
+  ActiveBounds Bounds = GetActiveBounds(State);
+
+  GridData Output;
+  Output.ZoneName = Input.ZoneName + "_Cut";
+  Output.Size = {{
+    Bounds.End[0] - Bounds.Begin[0],
+    Bounds.End[1] - Bounds.Begin[1],
+    Bounds.End[2] - Bounds.Begin[2]
+  }};
+
+  long long Count = NumPoints(Output.Size);
+  Output.X.resize((size_t)Count);
+  Output.Y.resize((size_t)Count);
+  Output.Z.resize((size_t)Count);
+
+  int iPoint = 0;
+  for (int k = Bounds.Begin[2]; k < Bounds.End[2]; ++k) {
+    for (int j = Bounds.Begin[1]; j < Bounds.End[1]; ++j) {
+      for (int i = Bounds.Begin[0]; i < Bounds.End[0]; ++i, ++iPoint) {
+        long long SourcePoint = PointIndex(Input.Size, i, j, k);
+        Output.X[iPoint] = Input.X[(size_t)SourcePoint];
+        Output.Y[iPoint] = Input.Y[(size_t)SourcePoint];
+        Output.Z[iPoint] = Input.Z[(size_t)SourcePoint];
+      }
+    }
+  }
+
+  return Output;
+
+}
+
+CgnsData MakeCutGridData(const CgnsData &Input, const ovk::state_component &StateComponent) {
+
+  CgnsData Output;
+  Output.BaseName = Input.BaseName + "_Cut";
+  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    Output.Grids[iGrid] = CropGridToActiveBounds(Input.Grids[iGrid], StateComponent.State(iGrid + 1));
+  }
+  return Output;
+
 }
 
 GridData MakeGridData(const std::string &ZoneName, const GridSize &Size, double XOffset,
@@ -88,7 +195,7 @@ CgnsData MakeInputData() {
   CgnsData Data;
   Data.BaseName = "Base";
   Data.Grids[0] = MakeGridData("Left", {{10,8,6}}, 0.0, 0.0, 0.0);
-  Data.Grids[1] = MakeGridData("Right", {{6,4,4}}, 2.0, 1.0, 1.0);
+  Data.Grids[1] = MakeGridData("Right", {{60,4,4}}, 2.0, 1.0, 1.0);
 
   return Data;
 
@@ -337,7 +444,19 @@ void WriteStateResultFile(const char *Path, const CgnsData &Data,
 
 }
 
-void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *StateOutputPath) {
+void WriteStructuredFile(const char *Path, const CgnsData &Data);
+
+void WriteCutGridFile(const char *Path, const CgnsData &Data,
+  const ovk::state_component &StateComponent) {
+
+  std::fprintf(stderr, "Writing BOUNDARY_HOLE-cut CGNS file: %s\n", Path);
+  CgnsData CutData = MakeCutGridData(Data, StateComponent);
+  WriteStructuredFile(Path, CutData);
+
+}
+
+void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *StateOutputPath,
+  const char *CutGridOutputPath) {
 
   auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
     .SetComm(Comm)
@@ -464,6 +583,7 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
   PrintDonorSelectionSummary(ConnectivityComponent, 2, Data.Grids[1].ZoneName.c_str());
 
   WriteStateResultFile(StateOutputPath, Data, StateComponent);
+  WriteCutGridFile(CutGridOutputPath, Data, StateComponent);
 
 }
 
@@ -593,13 +713,14 @@ int main(int argc, char **argv) {
   const char *InputPath = (argc > 1 ? argv[1] : "cgns-minimal-input.cgns");
   const char *OutputPath = (argc > 2 ? argv[2] : "cgns-minimal-output.cgns");
   const char *StateOutputPath = (argc > 3 ? argv[3] : "cgns-minimal-state.cgns");
+  const char *CutGridOutputPath = (argc > 4 ? argv[4] : "cgns-minimal-cut.cgns");
 
   {
     CgnsData InputData = MakeInputData();
     WriteStructuredFile(InputPath, InputData);
 
     CgnsData ReadInput = ReadStructuredFile(InputPath);
-    ConfigureOverkitDomain(ReadInput, MPI_COMM_WORLD, StateOutputPath);
+    ConfigureOverkitDomain(ReadInput, MPI_COMM_WORLD, StateOutputPath, CutGridOutputPath);
     CgnsData OutputData = TransformData(ReadInput);
     WriteStructuredFile(OutputPath, OutputData);
 
