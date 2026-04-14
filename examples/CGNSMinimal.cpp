@@ -208,61 +208,9 @@ CgnsData MakeCutGridData(const CgnsData &Input, const ovk::state_component &Stat
 
   CgnsData Output;
   Output.BaseName = Input.BaseName + "_Cut";
-  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
-    Output.Grids[iGrid] = CropGridToActiveBounds(Input.Grids[iGrid], StateComponent.State(iGrid + 1));
-  }
-  return Output;
-
-}
-
-GridData MakeGridData(const std::string &ZoneName, const GridSize &Size, double XOffset,
-  double YOffset, double ZOffset) {
-
-  GridData Data;
-  Data.ZoneName = ZoneName;
-  Data.Size = Size;
-
-  long long Count = NumPoints(Size);
-  Data.X.resize((size_t)Count);
-  Data.Y.resize((size_t)Count);
-  Data.Z.resize((size_t)Count);
-
-  int iPoint = 0;
-  for (int k = 0; k < Size[2]; ++k) {
-    for (int j = 0; j < Size[1]; ++j) {
-      for (int i = 0; i < Size[0]; ++i, ++iPoint) {
-        Data.X[iPoint] = static_cast<double>(i) + XOffset;
-        Data.Y[iPoint] = static_cast<double>(j) + YOffset;
-        Data.Z[iPoint] = static_cast<double>(k) + ZOffset;
-      }
-    }
-  }
-
-  return Data;
-
-}
-
-CgnsData MakeInputData() {
-
-  CgnsData Data;
-  Data.BaseName = "Base";
-  Data.Grids[0] = MakeGridData("Left", {{10,8,6}}, 0.0, 0.0, 0.0);
-  Data.Grids[1] = MakeGridData("Right", {{60,4,4}}, 2.0, 1.0, 1.0);
-
-  return Data;
-
-}
-
-CgnsData TransformData(const CgnsData &Input) {
-
-  CgnsData Output = Input;
-  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
-    long long Count = NumPoints(Input.Grids[iGrid].Size);
-    for (long long iPoint = 0; iPoint < Count; ++iPoint) {
-      Output.Grids[iGrid].X[iPoint] = Input.Grids[iGrid].X[iPoint] + 0.1;
-      Output.Grids[iGrid].Y[iPoint] = Input.Grids[iGrid].Y[iPoint] + 0.2;
-      Output.Grids[iGrid].Z[iPoint] = Input.Grids[iGrid].Z[iPoint] + 0.05;
-    }
+  Output.Grids.reserve(Input.Grids.size());
+  for (size_t iGrid = 0; iGrid < Input.Grids.size(); ++iGrid) {
+    Output.Grids.push_back(CropGridToActiveBounds(Input.Grids[iGrid], StateComponent.State(int(iGrid) + 1)));
   }
   return Output;
 
