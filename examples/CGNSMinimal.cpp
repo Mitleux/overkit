@@ -61,6 +61,58 @@ void Check(int ErrorCode, const char *Where) {
   }
 }
 
+struct RunOptions {
+  std::vector<std::string> InputPaths;
+  std::string OutputPath = "cgns-minimal-output.cgns";
+  std::string StateOutputPath = "cgns-minimal-state.cgns";
+  std::string CutGridOutputPath = "cgns-minimal-cut.cgns";
+};
+
+void PrintUsage() {
+  std::fprintf(stderr,
+    "Usage: CGNSMinimal [--output output.cgns] [--state state.cgns] [--cut cut.cgns] input1.cgns [input2.cgns ...]\n");
+}
+
+RunOptions ParseArguments(int argc, char **argv) {
+  RunOptions Options;
+
+  for (int i = 1; i < argc; ++i) {
+    std::string Arg = argv[i];
+    if (Arg == "-h" || Arg == "--help") {
+      PrintUsage();
+      std::exit(0);
+    } else if (Arg == "-o" || Arg == "--output") {
+      if (i + 1 >= argc) {
+        Fail("missing value for --output");
+      }
+      Options.OutputPath = argv[++i];
+    } else if (Arg == "--state") {
+      if (i + 1 >= argc) {
+        Fail("missing value for --state");
+      }
+      Options.StateOutputPath = argv[++i];
+    } else if (Arg == "--cut") {
+      if (i + 1 >= argc) {
+        Fail("missing value for --cut");
+      }
+      Options.CutGridOutputPath = argv[++i];
+    } else if (!Arg.empty() && Arg[0] == '-') {
+      std::ostringstream Error;
+      Error << "unknown option: " << Arg;
+      Fail(Error.str().c_str());
+    } else {
+      Options.InputPaths.push_back(Arg);
+    }
+  }
+
+  if (Options.InputPaths.empty()) {
+    PrintUsage();
+    Fail("no input CGNS files were provided");
+  }
+
+  return Options;
+}
+
 long long PointIndex(const GridSize &Size, int i, int j, int k) {
   return (long long)k * (long long)Size[1] * (long long)Size[0] +
     (long long)j * (long long)Size[0] + (long long)i;
@@ -710,10 +762,7 @@ int main(int argc, char **argv) {
   int WorldRank = 0;
   MPI_Comm_rank(MPI_COMM_WORLD, &WorldRank);
 
-  const char *InputPath = (argc > 1 ? argv[1] : "cgns-minimal-input.cgns");
-  const char *OutputPath = (argc > 2 ? argv[2] : "cgns-minimal-output.cgns");
-  const char *StateOutputPath = (argc > 3 ? argv[3] : "cgns-minimal-state.cgns");
-  const char *CutGridOutputPath = (argc > 4 ? argv[4] : "cgns-minimal-cut.cgns");
+  RunOptions Options = ParseArguments(argc, argv);
 
   {
     CgnsData InputData = MakeInputData();
