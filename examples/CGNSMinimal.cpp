@@ -355,23 +355,34 @@ void WriteStateResultFile(const char *Path, const CgnsData &Data,
 
 void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *StateOutputPath) {
 
+  // 先创建 Overkit 的共享上下文，所有后续的域、网格和组件都依赖它。
+  // 这里把当前 MPI 通信器传进去，并关闭状态日志阈值，便于示例输出更直接。
   auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
     .SetComm(Comm)
     .SetStatusLoggingThreshold(0)
   ));
 
+  // 创建一个 3 维域，并绑定到同一个 MPI 通信器上。
+  // 这个域是多个网格、几何、状态、重叠和连通性组件的容器。
   ovk::domain Domain = ovk::CreateDomain(Context, ovk::domain::params()
     .SetDimension(3)
     .SetComm(Comm)
   );
 
+  // 为输入数据中的每个 CGNS zone 分配一个 Overkit 网格 ID。
+  // 这里采用 1, 2, 3, ... 的连续编号，和后面填充几何/状态时保持一致。
   ovk::array<int> GridIDs;
+  // 记录每个网格对应的参数；使用 optional 是为了支持“某些网格只在部分 rank 上本地存在”的情况。
   ovk::array<ovk::optional<ovk::grid::params>> MaybeGridParams;
   for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
     GridIDs.Append(int(iGrid) + 1);
   }
 
+  // 逐个构造网格参数。
+  // 每个 zone 都被映射成一个独立的网格，并且其全局范围和局部范围都设为整个 zone。
+  // 这意味着在这个示例中，每个网格都在所有参与进程上作为“本地网格”创建。
   for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
+    // 全局范围表示整个网格的节点索引区间。
     ovk::range GlobalRange = ovk::MakeEmptyRange(3);
     GlobalRange.Begin(0) = 0;
     GlobalRange.End(0) = Data.Grids[iGrid].Size[0];
@@ -379,6 +390,9 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     GlobalRange.End(1) = Data.Grids[iGrid].Size[1];
     GlobalRange.Begin(2) = 0;
     GlobalRange.End(2) = Data.Grids[iGrid].Size[2];
+
+    // 通过域对象生成默认网格参数，再逐项覆盖：名称、通信器、范围、周期性设置等。
+    // SetLocalRange 与 SetGlobalRange 相同，表示该示例没有把单个网格进一步拆分到子域。
     MaybeGridParams.Append(ovk::optional<ovk::grid::params>(Domain.MakeGridParams()
       .SetName(Data.Grids[iGrid].ZoneName)
       .SetComm(Comm)
@@ -389,27 +403,41 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     ));
   }
 
+  // 批量创建所有网格。
+  // 这里会一次性把所有 zone 建成 domain 内的独立 grid，并在后续装配阶段统一参与匹配。
   Domain.CreateGrids(GridIDs, MaybeGridParams);
 
+  // 约定组件 ID：几何、状态、重叠和连通性各自独立存放在 domain 里。
   constexpr int GEOMETRY_ID = 1;
   constexpr int STATE_ID = 2;
   constexpr int OVERLAP_ID = 3;
   constexpr int CONNECTIVITY_ID = 4;
 
+  // 创建几何组件，用于保存每个网格的坐标信息。
   Domain.CreateComponent<ovk::geometry_component>(GEOMETRY_ID);
+  // 创建状态组件，用于保存每个网格上的状态标志位。
   Domain.CreateComponent<ovk::state_component>(STATE_ID);
+  // 创建重叠组件，用于记录 receiver/overlap 点信息。
   Domain.CreateComponent<ovk::overlap_component>(OVERLAP_ID);
+  // 创建连通性组件，用于记录 donor / interpolation stencil 信息。
   Domain.CreateComponent<ovk::connectivity_component>(CONNECTIVITY_ID);
 
+  // 取出几何组件的可编辑句柄，准备写入每个网格的坐标。
   auto GeometryComponentHandle = Domain.EditComponent<ovk::geometry_component>(GEOMETRY_ID);
   ovk::geometry_component &GeometryComponent = *GeometryComponentHandle;
 
+  // 取出状态组件的可编辑句柄，准备写入每个网格的状态标志。
   auto StateComponentHandle = Domain.EditComponent<ovk::state_component>(STATE_ID);
   ovk::state_component &StateComponent = *StateComponentHandle;
+
+  // 对每个网格分别填充几何坐标和状态信息。
+  // 这里使用与 GridIDs 一致的编号，因此每个 zone 的数据会写到对应的 Overkit 网格中。
   for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
     FillGridGeometryAndState(GeometryComponent, StateComponent, int(iGrid) + 1, Data.Grids[iGrid]);
   }
 
+  // 创建装配器，并把刚才创建的组件绑定进去。
+  // 这样装配器就能基于几何和状态计算网格之间的 overlap 与 connectivity。
   ovk::assembler Assembler = ovk::CreateAssembler(Context);
   Assembler.Bind(Domain, ovk::assembler::bindings()
     .SetGeometryComponentID(GEOMETRY_ID)
@@ -418,6 +446,8 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     .SetConnectivityComponentID(CONNECTIVITY_ID)
   );
 
+  // 设置装配器选项：这里把所有网格两两配对处理，因此会计算全域的重叠和连通性关系。
+  // 这些选项控制边界推断、边界切割、遮挡关系、边缘填充、平滑、插值类型和 fringe 宽度等行为。
   {
     auto OptionsHandle = Assembler.EditOptions();
     ovk::assembler::options &Options = *OptionsHandle;
@@ -433,13 +463,18 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     Options.SetDisjointConnections({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
   }
 
+  // 执行装配：Overkit 会根据几何与选项生成 overlap 和 connectivity。
   Assembler.Assemble();
 
+  // 装配完成后，从域中取出重叠和连通性组件，输出统计信息。
   auto &OverlapComponent = Domain.Component<ovk::overlap_component>(OVERLAP_ID);
   auto &ConnectivityComponent = Domain.Component<ovk::connectivity_component>(CONNECTIVITY_ID);
 
+  // 打印当前域的总体情况，确认已经配置了多少个网格。
   std::printf("Overkit domain configured for %zu grid(s) with geometry, state, overlap, and connectivity.\n",
     Data.Grids.size());
+
+  // 输出所有本地 overlap 记录，便于检查 receiver 区域是否正确生成。
   std::printf("  Overlap records: %d (local M: %d, local N: %d)\n", OverlapComponent.OverlapCount(),
     OverlapComponent.LocalOverlapMCount(), OverlapComponent.LocalOverlapNCount());
   for (const auto &OverlapID : OverlapComponent.LocalOverlapNIDs()) {
@@ -453,6 +488,8 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
         Points(0,0), Points(1,0), Points(2,0), Sources(0,0), Sources(1,0), Sources(2,0));
     }
   }
+
+  // 输出所有本地 connectivity 记录，检查 donor stencils 和插值连接是否生成。
   std::printf("  Connectivity records: %d (local M: %d, local N: %d)\n",
     ConnectivityComponent.ConnectivityCount(), ConnectivityComponent.LocalConnectivityMCount(),
     ConnectivityComponent.LocalConnectivityNCount());
@@ -468,6 +505,7 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     }
   }
 
+  // 对每个网格分别打印状态标志、receiver 选择和 donor 选择的统计结果。
   for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
     int GridID = int(iGrid) + 1;
     PrintStateFlagSummary(StateComponent, GridID, Data.Grids[iGrid].ZoneName.c_str());
@@ -475,6 +513,7 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     PrintDonorSelectionSummary(ConnectivityComponent, GridID, Data.Grids[iGrid].ZoneName.c_str());
   }
 
+  // 将装配后的状态结果写回 CGNS 文件，方便后续可视化或二次分析。
   std::fprintf(stderr, "Writing state output...\n");
   WriteStateResultFile(StateOutputPath, Data, StateComponent);
   std::fprintf(stderr, "State output finished.\n");
