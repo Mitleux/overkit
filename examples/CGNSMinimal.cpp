@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -460,7 +461,7 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     Options.SetOverlappable({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
     Options.SetInferBoundaries(ovk::ALL_GRIDS, true);
     Options.SetCutBoundaryHoles({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
-    Options.SetOccludes({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, ovk::occludes::COARSE);
+    Options.SetOccludes({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, ovk::occludes::NONE);
     Options.SetEdgePadding({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, 2);
     Options.SetEdgeSmoothing(ovk::ALL_GRIDS, 2);
     Options.SetConnectionType({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, ovk::connection_type::LINEAR);
@@ -640,6 +641,72 @@ void PrintSummary(const char *Label, const char *Path, const CgnsData &Data) {
     std::printf("    Last point:  (%.1f, %.1f, %.1f)\n", Grid.X[(size_t)Count - 1],
       Grid.Y[(size_t)Count - 1], Grid.Z[(size_t)Count - 1]);
   }
+
+}
+void PrintGridBoundingBox(const GridData &Grid, const char *ZoneName) {
+
+  long long Count = NumPoints(Grid.Size);
+  if (Count <= 0) {
+    std::printf("  bbox for %s: <empty grid>\n", ZoneName);
+    return;
+  }
+
+  double XMin = Grid.X[0], XMax = Grid.X[0];
+  double YMin = Grid.Y[0], YMax = Grid.Y[0];
+  double ZMin = Grid.Z[0], ZMax = Grid.Z[0];
+
+  for (long long iPoint = 1; iPoint < Count; ++iPoint) {
+    if (Grid.X[(size_t)iPoint] < XMin) XMin = Grid.X[(size_t)iPoint];
+    if (Grid.X[(size_t)iPoint] > XMax) XMax = Grid.X[(size_t)iPoint];
+    if (Grid.Y[(size_t)iPoint] < YMin) YMin = Grid.Y[(size_t)iPoint];
+    if (Grid.Y[(size_t)iPoint] > YMax) YMax = Grid.Y[(size_t)iPoint];
+    if (Grid.Z[(size_t)iPoint] < ZMin) ZMin = Grid.Z[(size_t)iPoint];
+    if (Grid.Z[(size_t)iPoint] > ZMax) ZMax = Grid.Z[(size_t)iPoint];
+  }
+
+  std::printf("  bbox for %s: X[%.6f, %.6f] Y[%.6f, %.6f] Z[%.6f, %.6f]\n",
+    ZoneName, XMin, XMax, YMin, YMax, ZMin, ZMax);
+
+}
+
+void PrintExceptionChain(const std::exception &Exception, int Indent = 0) {
+
+
+    std::printf("Coordinate bounding boxes before assembly:\n");
+    for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
+      PrintGridBoundingBox(Data.Grids[iGrid], Data.Grids[iGrid].ZoneName.c_str());
+    }
+
+  for (int i = 0; i < Indent; ++i) {
+    std::fprintf(stderr, " ");
+  }
+  std::fprintf(stderr, "%s\n", Exception.what());
+
+  try {
+    std::rethrow_if_nested(Exception);
+  } catch (const std::exception &NestedException) {
+    PrintExceptionChain(NestedException, Indent + 2);
+  } catch (...) {
+    for (int i = 0; i < Indent + 2; ++i) {
+      std::fprintf(stderr, " ");
+    }
+    std::fprintf(stderr, "<unknown nested exception>\n");
+  }
+
+}
+
+void LogBarrierStage(MPI_Comm Comm, const char *Stage) {
+
+  int Rank = 0;
+  int NumRanks = 0;
+  MPI_Comm_rank(Comm, &Rank);
+  MPI_Comm_size(Comm, &NumRanks);
+
+  std::fprintf(stderr, "[rank %d/%d] >>> %s\n", Rank, NumRanks, Stage);
+  std::fflush(stderr);
+  MPI_Barrier(Comm);
+  std::fprintf(stderr, "[rank %d/%d] <<< %s\n", Rank, NumRanks, Stage);
+  std::fflush(stderr);
 
 }
 
