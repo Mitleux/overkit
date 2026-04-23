@@ -65,6 +65,7 @@ void Check(int ErrorCode, const char *Where) {
 struct RunOptions {
   std::vector<std::string> InputPaths;
   std::string StateOutputPath;
+  size_t MaxGrids = 0;
 };
 
 std::string GetPathStem(const std::string &Path) {
@@ -83,7 +84,7 @@ std::string MakeDerivedOutputPath(const std::string &InputPath, const char *Suff
 
 void PrintUsage() {
   std::fprintf(stderr,
-    "Usage: CGNSMinimal [--state state.cgns] input1.cgns [input2.cgns ...]\n");
+    "Usage: CGNSMinimal [--state state.cgns] [--max-grids N] input1.cgns [input2.cgns ...]\n");
 }
 
 RunOptions ParseArguments(int argc, char **argv) {
@@ -99,6 +100,11 @@ RunOptions ParseArguments(int argc, char **argv) {
         Fail("missing value for --state");
       }
       Options.StateOutputPath = argv[++i];
+    } else if (Arg == "--max-grids") {
+      if (i + 1 >= argc) {
+        Fail("missing value for --max-grids");
+      }
+      Options.MaxGrids = (size_t)std::strtoull(argv[++i], nullptr, 10);
     } else if (!Arg.empty() && Arg[0] == '-') {
       std::ostringstream Error;
       Error << "unknown option: " << Arg;
@@ -584,20 +590,37 @@ CgnsData ReadStructuredFile(const char *Path) {
 
 }
 
-CgnsData ReadStructuredFiles(const std::vector<std::string> &Paths) {
+CgnsData ReadStructuredFiles(const std::vector<std::string> &Paths, size_t MaxGrids = 0) {
 
   CgnsData Data;
   bool HaveBaseName = false;
 
   for (const std::string &Path : Paths) {
+    if (MaxGrids != 0 && Data.Grids.size() >= MaxGrids) {
+      break;
+    }
+
     CgnsData FileData = ReadStructuredFile(Path.c_str());
     if (!HaveBaseName) {
       Data.BaseName = FileData.BaseName;
       HaveBaseName = true;
     }
     for (GridData &Grid : FileData.Grids) {
+      if (MaxGrids != 0 && Data.Grids.size() >= MaxGrids) {
+        break;
+      }
       Data.Grids.push_back(std::move(Grid));
     }
+  }
+
+  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
+    char ZoneName[32] = {};
+    std::snprintf(ZoneName, sizeof(ZoneName), "Zone%04zu", iGrid + 1);
+    Data.Grids[iGrid].ZoneName = ZoneName;
+  }
+
+  if (MaxGrids != 0 && Data.Grids.size() >= MaxGrids) {
+    std::fprintf(stderr, "Grid count capped at %zu for this run.\n", MaxGrids);
   }
 
   return Data;
@@ -629,23 +652,44 @@ int main(int argc, char **argv) {
   int WorldRank = 0;
   MPI_Comm_rank(MPI_COMM_WORLD, &WorldRank);
 
-  RunOptions Options = ParseArguments(argc, argv);
+  int ExitCode = 0;
 
-  {
-    CgnsData InputData = ReadStructuredFiles(Options.InputPaths);
-    ConfigureOverkitDomain(InputData, MPI_COMM_WORLD, Options.StateOutputPath.c_str());
+  try {
+    RunOptions Options = ParseArguments(argc, argv);
 
-    if (WorldRank == 0) {
-      for (const std::string &Path : Options.InputPaths) {
-        std::printf("Input file: %s\n", Path.c_str());
+    {
+      CgnsData InputData = ReadStructuredFiles(Options.InputPaths, Options.MaxGrids);
+      LogBarrierStage(MPI_COMM_WORLD, "after reading input data");
+      ConfigureOverkitDomain(InputData, MPI_COMM_WORLD, Options.StateOutputPath.c_str());
+
+      if (WorldRank == 0) {
+        for (const std::string &Path : Options.InputPaths) {
+          std::printf("Input file: %s\n", Path.c_str());
+        }
+        PrintSummary("Combined input", (Options.InputPaths.size() == 1 ? Options.InputPaths[0].c_str() : "(multiple files)"), InputData);
+        std::printf("Processed existing CGNS files for overlap handling using the third-party CGNS library.\n");
       }
-      PrintSummary("Combined input", (Options.InputPaths.size() == 1 ? Options.InputPaths[0].c_str() : "(multiple files)"), InputData);
-      std::printf("Processed existing CGNS files for overlap handling using the third-party CGNS library.\n");
     }
+
+  } catch (const std::exception &Exception) {
+    MPI_Barrier(MPI_COMM_WORLD);
+    if (WorldRank == 0) {
+      std::fprintf(stderr, "Encountered exception:\n");
+      PrintExceptionChain(Exception);
+      std::fflush(stderr);
+    }
+    ExitCode = 1;
+  } catch (...) {
+    MPI_Barrier(MPI_COMM_WORLD);
+    if (WorldRank == 0) {
+      std::fprintf(stderr, "Encountered unknown exception.\n");
+      std::fflush(stderr);
+    }
+    ExitCode = 1;
   }
 
   MPI_Finalize();
-  return 0;
+  return ExitCode;
 
 }
 
