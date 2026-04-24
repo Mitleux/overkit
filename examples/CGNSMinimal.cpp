@@ -665,21 +665,6 @@ void PrintExceptionChain(const std::exception &Exception, int Indent = 0) {
 
 }
 
-void LogBarrierStage(MPI_Comm Comm, const char *Stage) {
-
-  int Rank = 0;
-  int NumRanks = 0;
-  MPI_Comm_rank(Comm, &Rank);
-  MPI_Comm_size(Comm, &NumRanks);
-
-  std::fprintf(stderr, "[rank %d/%d] >>> %s\n", Rank, NumRanks, Stage);
-  std::fflush(stderr);
-  MPI_Barrier(Comm);
-  std::fprintf(stderr, "[rank %d/%d] <<< %s\n", Rank, NumRanks, Stage);
-  std::fflush(stderr);
-
-}
-
 }
 
 int main(int argc, char **argv) {
@@ -696,7 +681,6 @@ int main(int argc, char **argv) {
 
     {
       CgnsData InputData = ReadStructuredFiles(Options.InputPaths, Options.MaxGrids);
-      LogBarrierStage(MPI_COMM_WORLD, "after reading input data");
       ConfigureOverkitDomain(InputData, MPI_COMM_WORLD, Options.StateOutputPath.c_str());
 
       if (WorldRank == 0) {
