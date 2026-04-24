@@ -643,39 +643,9 @@ void PrintSummary(const char *Label, const char *Path, const CgnsData &Data) {
   }
 
 }
-void PrintGridBoundingBox(const GridData &Grid, const char *ZoneName) {
-
-  long long Count = NumPoints(Grid.Size);
-  if (Count <= 0) {
-    std::printf("  bbox for %s: <empty grid>\n", ZoneName);
-    return;
-  }
-
-  double XMin = Grid.X[0], XMax = Grid.X[0];
-  double YMin = Grid.Y[0], YMax = Grid.Y[0];
-  double ZMin = Grid.Z[0], ZMax = Grid.Z[0];
-
-  for (long long iPoint = 1; iPoint < Count; ++iPoint) {
-    if (Grid.X[(size_t)iPoint] < XMin) XMin = Grid.X[(size_t)iPoint];
-    if (Grid.X[(size_t)iPoint] > XMax) XMax = Grid.X[(size_t)iPoint];
-    if (Grid.Y[(size_t)iPoint] < YMin) YMin = Grid.Y[(size_t)iPoint];
-    if (Grid.Y[(size_t)iPoint] > YMax) YMax = Grid.Y[(size_t)iPoint];
-    if (Grid.Z[(size_t)iPoint] < ZMin) ZMin = Grid.Z[(size_t)iPoint];
-    if (Grid.Z[(size_t)iPoint] > ZMax) ZMax = Grid.Z[(size_t)iPoint];
-  }
-
-  std::printf("  bbox for %s: X[%.6f, %.6f] Y[%.6f, %.6f] Z[%.6f, %.6f]\n",
-    ZoneName, XMin, XMax, YMin, YMax, ZMin, ZMax);
-
-}
 
 void PrintExceptionChain(const std::exception &Exception, int Indent = 0) {
-
-
-    std::printf("Coordinate bounding boxes before assembly:\n");
-    for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
-      PrintGridBoundingBox(Data.Grids[iGrid], Data.Grids[iGrid].ZoneName.c_str());
-    }
+  std::printf("Coordinate bounding boxes before assembly:\n");
 
   for (int i = 0; i < Indent; ++i) {
     std::fprintf(stderr, " ");
