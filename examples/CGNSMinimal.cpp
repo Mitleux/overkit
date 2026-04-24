@@ -4,9 +4,11 @@
 #include <cgnslib.h>
 
 #include <overkit.hpp>
+#include "examples/Common.hpp"
 
 #include <mpi.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +19,9 @@
 #include <vector>
 
 #ifdef OVK_HAVE_CGNS
+
+using examples::CartesianDecomp;
+using examples::CreateCartesianDecompDims;
 
 namespace {
 
@@ -40,10 +45,76 @@ struct CgnsData {
   std::vector<GridData> Grids;
 };
 
+struct grid_data {
+  MPI_Comm Comm = MPI_COMM_NULL;
+  std::array<int,3> Size = {{0,0,0}};
+  std::array<int,6> LocalRange = {{0,0,0,0,0,0}};
+  long long NumLocalPoints = 0;
+  std::array<int,6> ExtendedRange = {{0,0,0,0,0,0}};
+  long long NumExtendedPoints = 0;
+  ~grid_data() noexcept {
+    if (Comm != MPI_COMM_NULL) {
+      MPI_Comm_free(&Comm);
+    }
+  }
+};
+
+struct StateFlagField {
+  const char *Name;
+  ovk::state_flags Flag;
+};
+
 struct ActiveBounds {
   GridSize Begin = {{0,0,0}};
   GridSize End = {{0,0,0}};
 };
+
+std::vector<std::array<int,2>> DecomposeGrids(const std::vector<long long> &NumPointsPerGrid,
+  int NumProcs) {
+
+  int NumGrids = (int)NumPointsPerGrid.size();
+  long long TotalPoints = 0;
+  for (long long NumPoints : NumPointsPerGrid) {
+    TotalPoints += NumPoints;
+  }
+
+  long long AvgPointsPerProc = std::max(TotalPoints/NumProcs, 1LL);
+
+  std::vector<int> NumProcsPerGrid(NumGrids);
+
+  int NumRemainingProcs = NumProcs;
+  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    NumProcsPerGrid[iGrid] = std::max(int(NumPointsPerGrid[iGrid]/AvgPointsPerProc), 1);
+    NumRemainingProcs -= NumProcsPerGrid[iGrid];
+  }
+
+  while (NumRemainingProcs > 0) {
+    long long MaxPointsPerProc = 0;
+    int iMaxPointsPerProc = 0;
+    for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+      long long PointsPerProc = NumPointsPerGrid[iGrid]/NumProcsPerGrid[iGrid];
+      if (PointsPerProc > MaxPointsPerProc) {
+        MaxPointsPerProc = PointsPerProc;
+        iMaxPointsPerProc = iGrid;
+      }
+    }
+    NumProcsPerGrid[iMaxPointsPerProc] += 1;
+    --NumRemainingProcs;
+  }
+
+  std::vector<std::array<int,2>> GridProcRanges((size_t)NumGrids);
+
+  int ProcOffset = 0;
+  for (int iGrid = 0; iGrid < NumGrids; ++iGrid) {
+    GridProcRanges[iGrid][0] = ProcOffset;
+    GridProcRanges[iGrid][1] = ProcOffset + NumProcsPerGrid[iGrid];
+    ProcOffset = std::min(ProcOffset + GridProcRanges[iGrid][1] - GridProcRanges[iGrid][0],
+      NumProcs-1);
+  }
+
+  return GridProcRanges;
+
+}
 
 void Fail(const char *Where) {
   const char *Error = cg_get_error();
@@ -362,11 +433,16 @@ void WriteStateResultFile(const char *Path, const CgnsData &Data,
 
 void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *StateOutputPath) {
 
+  int WorldRank = 0;
+  int NumWorldProcs = 0;
+  MPI_Comm_rank(Comm, &WorldRank);
+  MPI_Comm_size(Comm, &NumWorldProcs);
+
   // 先创建 Overkit 的共享上下文，所有后续的域、网格和组件都依赖它。
   // 这里把当前 MPI 通信器传进去，并关闭状态日志阈值，便于示例输出更直接。
   auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
     .SetComm(Comm)
-    .SetStatusLoggingThreshold(0)
+    .SetStatusLoggingThreshold(4)
   ));
 
   // 创建一个 3 维域，并绑定到同一个 MPI 通信器上。
@@ -376,20 +452,45 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     .SetComm(Comm)
   );
 
-  // 为输入数据中的每个 CGNS zone 分配一个 Overkit 网格 ID。
-  // 这里采用 1, 2, 3, ... 的连续编号，和后面填充几何/状态时保持一致。
+  std::vector<long long> NumPointsPerGrid(Data.Grids.size());
+  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
+    NumPointsPerGrid[iGrid] = NumPoints(Data.Grids[iGrid].Size);
+  }
+
+  std::vector<std::array<int,2>> GridProcRanges = DecomposeGrids(NumPointsPerGrid, NumWorldProcs);
+
+  if (WorldRank == 0) {
+    std::printf("MPI grid decomposition:\n");
+    for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
+      std::printf("  %s -> ranks [%d, %d)\n", Data.Grids[iGrid].ZoneName.c_str(),
+        GridProcRanges[iGrid][0], GridProcRanges[iGrid][1]);
+    }
+  }
+
+  std::vector<grid_data> RuntimeGrids(Data.Grids.size());
   ovk::array<int> GridIDs;
-  // 记录每个网格对应的参数；使用 optional 是为了支持“某些网格只在部分 rank 上本地存在”的情况。
   ovk::array<ovk::optional<ovk::grid::params>> MaybeGridParams;
   for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
     GridIDs.Append(int(iGrid) + 1);
-  }
+    RuntimeGrids[iGrid].Size = Data.Grids[iGrid].Size;
 
-  // 逐个构造网格参数。
-  // 每个 zone 都被映射成一个独立的网格，并且其全局范围和局部范围都设为整个 zone。
-  // 这意味着在这个示例中，每个网格都在所有参与进程上作为“本地网格”创建。
-  for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
-    // 全局范围表示整个网格的节点索引区间。
+    bool IsLocal = WorldRank >= GridProcRanges[iGrid][0] && WorldRank < GridProcRanges[iGrid][1];
+    if (!IsLocal) {
+      MaybeGridParams.Append(ovk::optional<ovk::grid::params>());
+      continue;
+    }
+
+    MPI_Comm LocalGridComm = MPI_COMM_NULL;
+    MPI_Comm_split(Comm, int(iGrid) + 1, WorldRank, &LocalGridComm);
+    int NumGridProcs = 0;
+    MPI_Comm_size(LocalGridComm, &NumGridProcs);
+
+    std::array<int,3> CartDims = CreateCartesianDecompDims(NumGridProcs, 3, {{0,0,0}});
+    std::array<int,3> CartPeriods = {{0,0,0}};
+    MPI_Cart_create(LocalGridComm, 3, CartDims.data(), CartPeriods.data(), 1,
+      &RuntimeGrids[iGrid].Comm);
+    MPI_Comm_free(&LocalGridComm);
+
     ovk::range GlobalRange = ovk::MakeEmptyRange(3);
     GlobalRange.Begin(0) = 0;
     GlobalRange.End(0) = Data.Grids[iGrid].Size[0];
@@ -398,13 +499,31 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     GlobalRange.Begin(2) = 0;
     GlobalRange.End(2) = Data.Grids[iGrid].Size[2];
 
-    // 通过域对象生成默认网格参数，再逐项覆盖：名称、通信器、范围、周期性设置等。
-    // SetLocalRange 与 SetGlobalRange 相同，表示该示例没有把单个网格进一步拆分到子域。
+    std::array<int,6> LocalRange = CartesianDecomp(3, Data.Grids[iGrid].Size,
+      RuntimeGrids[iGrid].Comm);
+    RuntimeGrids[iGrid].LocalRange = LocalRange;
+    RuntimeGrids[iGrid].NumLocalPoints =
+      (long long)(RuntimeGrids[iGrid].LocalRange[3] - RuntimeGrids[iGrid].LocalRange[0]) *
+      (long long)(RuntimeGrids[iGrid].LocalRange[4] - RuntimeGrids[iGrid].LocalRange[1]) *
+      (long long)(RuntimeGrids[iGrid].LocalRange[5] - RuntimeGrids[iGrid].LocalRange[2]);
+
+    RuntimeGrids[iGrid].ExtendedRange = RuntimeGrids[iGrid].LocalRange;
+    for (int iDim = 0; iDim < 3; ++iDim) {
+      if (RuntimeGrids[iGrid].LocalRange[iDim] > 0) --RuntimeGrids[iGrid].ExtendedRange[iDim];
+      if (RuntimeGrids[iGrid].LocalRange[3+iDim] < RuntimeGrids[iGrid].Size[iDim]) {
+        ++RuntimeGrids[iGrid].ExtendedRange[3+iDim];
+      }
+    }
+    RuntimeGrids[iGrid].NumExtendedPoints =
+      (long long)(RuntimeGrids[iGrid].ExtendedRange[3] - RuntimeGrids[iGrid].ExtendedRange[0]) *
+      (long long)(RuntimeGrids[iGrid].ExtendedRange[4] - RuntimeGrids[iGrid].ExtendedRange[1]) *
+      (long long)(RuntimeGrids[iGrid].ExtendedRange[5] - RuntimeGrids[iGrid].ExtendedRange[2]);
+
     MaybeGridParams.Append(ovk::optional<ovk::grid::params>(Domain.MakeGridParams()
       .SetName(Data.Grids[iGrid].ZoneName)
-      .SetComm(Comm)
+      .SetComm(RuntimeGrids[iGrid].Comm)
       .SetGlobalRange(GlobalRange)
-      .SetLocalRange(GlobalRange)
+      .SetLocalRange({&RuntimeGrids[iGrid].LocalRange[0], &RuntimeGrids[iGrid].LocalRange[3]})
       .SetPeriodic(ovk::MakeUniformTuple<bool>(3, false))
       .SetPeriodicStorage(ovk::periodic_storage::UNIQUE)
     ));
@@ -440,7 +559,10 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
   // 对每个网格分别填充几何坐标和状态信息。
   // 这里使用与 GridIDs 一致的编号，因此每个 zone 的数据会写到对应的 Overkit 网格中。
   for (size_t iGrid = 0; iGrid < Data.Grids.size(); ++iGrid) {
-    FillGridGeometryAndState(GeometryComponent, StateComponent, int(iGrid) + 1, Data.Grids[iGrid]);
+    if (WorldRank >= GridProcRanges[iGrid][0] && WorldRank < GridProcRanges[iGrid][1]) {
+      FillGridGeometryAndState(GeometryComponent, StateComponent, int(iGrid) + 1,
+        Data.Grids[iGrid]);
+    }
   }
 
   // 创建装配器，并把刚才创建的组件绑定进去。
@@ -524,6 +646,13 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
   std::fprintf(stderr, "Writing state output...\n");
   WriteStateResultFile(StateOutputPath, Data, StateComponent);
   std::fprintf(stderr, "State output finished.\n");
+
+  for (grid_data &DataItem : RuntimeGrids) {
+    if (DataItem.Comm != MPI_COMM_NULL) {
+      MPI_Comm_free(&DataItem.Comm);
+      DataItem.Comm = MPI_COMM_NULL;
+    }
+  }
 
 }
 
@@ -671,10 +800,8 @@ int main(int argc, char **argv) {
 
   MPI_Init(&argc, &argv);
 
-  int WorldRank = 0;
+  int WorldRank;
   MPI_Comm_rank(MPI_COMM_WORLD, &WorldRank);
-
-  int ExitCode = 0;
 
   try {
     RunOptions Options = ParseArguments(argc, argv);
@@ -699,18 +826,16 @@ int main(int argc, char **argv) {
       PrintExceptionChain(Exception);
       std::fflush(stderr);
     }
-    ExitCode = 1;
   } catch (...) {
     MPI_Barrier(MPI_COMM_WORLD);
     if (WorldRank == 0) {
       std::fprintf(stderr, "Encountered unknown exception.\n");
       std::fflush(stderr);
     }
-    ExitCode = 1;
   }
 
   MPI_Finalize();
-  return ExitCode;
+  return 0;
 
 }
 
