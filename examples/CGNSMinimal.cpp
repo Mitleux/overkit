@@ -385,6 +385,27 @@ void WriteStateResultFile(const char *Path, const CgnsData &Data,
   int Sol = 0;
   int Field = 0;
 
+  constexpr StateFlagField StateFlagFields[] = {
+    {"SF_ACTIVE", ovk::state_flags::ACTIVE}, // 这个状态标志表示一个点是活跃的，即它在计算中被使用，通常是指它在某个网格上，并且没有被标记为边界洞、重叠、孤立等特殊状态
+    {"SF_DOMAIN_BOUNDARY", ovk::state_flags::DOMAIN_BOUNDARY}, // 这个状态标志表示一个点是域边界点，即它位于网格的边界上，通常是指它在某个维度上具有最小或最大索引值
+    {"SF_INTERNAL_BOUNDARY", ovk::state_flags::INTERNAL_BOUNDARY}, // 这个状态标志表示一个点是内部边界点，即它位于某个网格的内部边界上，通常是指它在某个维度上具有最小或最大索引值，但不一定是整个网格的边界点
+    {"SF_OVERLAPPED", ovk::state_flags::OVERLAPPED}, // 这个状态标志表示一个点是重叠的，即它在多个网格上都有对应的点，通常是指它在某个网格上被标记为重叠点，并且在另一个网格上也有对应的点
+    {"SF_INFERRED_DOMAIN_BOUNDARY", ovk::state_flags::INFERRED_DOMAIN_BOUNDARY}, // 这个状态标志表示一个点是推断的域边界点，即它被推断为一个域边界点，通常是指它在某个网格上没有被标记为边界点，但根据其他信息（如几何、连接性等）推断出它应该是一个边界点
+    {"SF_BOUNDARY_HOLE", ovk::state_flags::BOUNDARY_HOLE}, // 这个状态标志表示一个点是边界洞点，即它位于一个边界洞内，通常是指它在某个网格上被标记为边界洞点，并且在另一个网格上没有对应的点
+    {"SF_OCCLUDED", ovk::state_flags::OCCLUDED}, // 这个状态标志表示一个点是被遮挡的，即它在某个网格上被标记为被遮挡点，通常是指它在某个网格上被标记为被遮挡点，并且在另一个网格上有对应的点
+    {"SF_FRINGE", ovk::state_flags::FRINGE}, // 这个状态标志表示一个点是边缘点，即它在某个网格上被标记为边缘点，通常是指它在某个网格上被标记为边缘点，并且在另一个网格上有对应的点
+    {"SF_OUTER_FRINGE", ovk::state_flags::OUTER_FRINGE}, // 这个状态标志表示一个点是外部边缘点，即它位于某个网格的外部边缘上，通常是指它在某个维度上具有最小或最大索引值
+    {"SF_INNER_FRINGE", ovk::state_flags::INNER_FRINGE}, // 这个状态标志表示一个点是内部边缘点，即它位于某个网格的内部边缘上，通常是指它在某个维度上具有最小或最大索引值
+    {"SF_OVERLAP_MINIMIZED", ovk::state_flags::OVERLAP_MINIMIZED}, // 这个状态标志表示一个点是重叠最小化的，即它在多个网格上都有对应的点，但通过某种方式减少了重叠
+    {"SF_RECEIVER", ovk::state_flags::RECEIVER}, // 这个状态标志表示一个点是接收者，即它接收来自其他网格的信息或数据，它的值为1时表示它是一个接收者点，值为0时表示它不是一个接收者点
+    {"SF_ORPHAN", ovk::state_flags::ORPHAN}, // 这个状态标志表示一个点是孤立的，即它在某个网格上没有对应的点，通常是指它在某个网格上被标记为孤立点，当前网格上没有对应的点时，它的值为 1，否则为 0
+    {"SF_DEBUG1", ovk::state_flags::DEBUG1},
+    {"SF_DEBUG2", ovk::state_flags::DEBUG2},
+    {"SF_DEBUG3", ovk::state_flags::DEBUG3},
+    {"SF_DEBUG4", ovk::state_flags::DEBUG4},
+    {"SF_DEBUG5", ovk::state_flags::DEBUG5}
+  };
+
   Check(cg_open(Path, CG_MODE_WRITE, &File), "cg_open(state write)");
   Check(cg_base_write(File, Data.BaseName.c_str(), NumDims, NumDims, &Base), "cg_base_write");
 
@@ -412,19 +433,23 @@ void WriteStateResultFile(const char *Path, const CgnsData &Data,
     const ovk::state &State = StateComponent.State(iGrid + 1);
     const ovk::distributed_field<ovk::state_flags> &Flags = State.Flags();
     const ovk::range &LocalRange = State.Grid().LocalRange();
-    std::vector<int> StateFlags((size_t)NumPoints(Grid.Size));
 
-    int iPoint = 0;
-    for (int k = LocalRange.Begin(2); k < LocalRange.End(2); ++k) {
-      for (int j = LocalRange.Begin(1); j < LocalRange.End(1); ++j) {
-        for (int i = LocalRange.Begin(0); i < LocalRange.End(0); ++i, ++iPoint) {
-          StateFlags[iPoint] = static_cast<int>(Flags(i,j,k));
+    for (const StateFlagField &StateFlagFieldInfo : StateFlagFields) {
+      std::vector<int> StateFlagValues((size_t)NumPoints(Grid.Size));
+
+      int iPoint = 0;
+      for (int k = LocalRange.Begin(2); k < LocalRange.End(2); ++k) {
+        for (int j = LocalRange.Begin(1); j < LocalRange.End(1); ++j) {
+          for (int i = LocalRange.Begin(0); i < LocalRange.End(0); ++i, ++iPoint) {
+            StateFlagValues[iPoint] =
+              ((Flags(i,j,k) & StateFlagFieldInfo.Flag) != ovk::state_flags::NONE) ? 1 : 0;
+          }
         }
       }
-    }
 
-    Check(cg_field_write(File, Base, Zone, Sol, CGNS_ENUMV(Integer), "StateFlags",
-      StateFlags.data(), &Field), "cg_field_write(StateFlags)");
+      Check(cg_field_write(File, Base, Zone, Sol, CGNS_ENUMV(Integer), StateFlagFieldInfo.Name,
+        StateFlagValues.data(), &Field), "cg_field_write(StateFlag)");
+    }
   }
 
   Check(cg_close(File), "cg_close(state write)");
@@ -583,7 +608,7 @@ void ConfigureOverkitDomain(const CgnsData &Data, MPI_Comm Comm, const char *Sta
     Options.SetOverlappable({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
     Options.SetInferBoundaries(ovk::ALL_GRIDS, true);
     Options.SetCutBoundaryHoles({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, true);
-    Options.SetOccludes({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, ovk::occludes::NONE);
+    Options.SetOccludes({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, ovk::occludes::COARSE);
     Options.SetEdgePadding({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, 2);
     Options.SetEdgeSmoothing(ovk::ALL_GRIDS, 2);
     Options.SetConnectionType({ovk::ALL_GRIDS, ovk::ALL_GRIDS}, ovk::connection_type::LINEAR);
@@ -774,8 +799,6 @@ void PrintSummary(const char *Label, const char *Path, const CgnsData &Data) {
 }
 
 void PrintExceptionChain(const std::exception &Exception, int Indent = 0) {
-  std::printf("Coordinate bounding boxes before assembly:\n");
-
   for (int i = 0; i < Indent; ++i) {
     std::fprintf(stderr, " ");
   }
