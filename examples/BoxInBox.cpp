@@ -98,12 +98,12 @@ void GetCommandLineArguments(int argc, char **argv, bool &Help, int &N, double &
 
 struct grid_data {
   MPI_Comm Comm = MPI_COMM_NULL;
-  std::array<int,3> Size = {{0,0,1}};
-  std::array<bool,3> Periodic = {{false,false,false}};
-  std::array<int,6> LocalRange = {{0,0,0,0,0,1}};
-  long long NumLocalPoints = 0;
-  std::array<int,6> ExtendedRange = {{0,0,0,0,0,1}};
-  long long NumExtendedPoints = 0;
+  std::array<int,3> Size = {{0,0,1}}; // 网格尺寸，默认为一个1×1的二维网格，第三维为1表示不分解
+  std::array<bool,3> Periodic = {{false,false,false}}; // 网格的周期性设置，默认为非周期性
+  std::array<int,6> LocalRange = {{0,0,0,0,0,1}}; // 网格在当前进程上的本地范围，默认为一个空的范围，第三维为1表示不分解
+  long long NumLocalPoints = 0; // 网格在当前进程上的本地点数，默认为0
+  std::array<int,6> ExtendedRange = {{0,0,0,0,0,1}}; // 网格在当前进程上的扩展范围，默认为本地范围，第三维为1表示不分解
+  long long NumExtendedPoints = 0; // 网格在当前进程上的扩展点数，默认为0
   ~grid_data() noexcept {
     if (Comm != MPI_COMM_NULL) {
       MPI_Comm_free(&Comm);
@@ -113,71 +113,71 @@ struct grid_data {
 
 void BoxInBox(int N, double RotateAngle) {
 
-  int NumWorldProcs, WorldRank;
+  int NumWorldProcs, WorldRank;// 获得MPI_COMM_WORLD的进程数和当前进程的Rank(排名？)
   MPI_Comm_size(MPI_COMM_WORLD, &NumWorldProcs);
   MPI_Comm_rank(MPI_COMM_WORLD, &WorldRank);
 
   auto Context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
     .SetComm(MPI_COMM_WORLD)
     .SetStatusLoggingThreshold(4)
-  ));
+  )); // 创建一个共享指针指向一个ovk::context对象，使用CreateContext函数创建上下文，并传入一些参数，包括通信器和状态日志记录的阈值，这里设置为4表示记录所有状态日志
 
   ovk::domain Domain = ovk::CreateDomain(Context, ovk::domain::params()
     .SetDimension(2)
     .SetComm(MPI_COMM_WORLD)
-  );
+  ); // 创建一个ovk::domain对象，表示一个域，使用CreateDomain函数创建域，并传入上下文和一些参数，包括维度和通信器，这里设置维度为2表示二维域，通信器为MPI_COMM_WORLD表示所有进程参与域的创建
 
-  std::array<int,3> BackgroundSize = {{N,N,1}};
+  std::array<int,3> BackgroundSize = {{N,N,1}}; // 定义背景网格和前景网格的尺寸，这里都是一个N×N的二维网格，第三维为1表示不分解
   std::array<int,3> ForegroundSize = {{N,N,1}};
 
-  long long NumBackgroundPoints = BackgroundSize[0]*BackgroundSize[1];
-  long long NumForegroundPoints = ForegroundSize[0]*ForegroundSize[1];
+  long long NumBackgroundPoints = BackgroundSize[0]*BackgroundSize[1]; // 计算背景网格和前景网格的总点数，等于尺寸的第0维和第1维的乘积，因为第三维为1所以不影响点数
+  long long NumForegroundPoints = ForegroundSize[0]*ForegroundSize[1]; 
 
   std::array<long long,2> NumPointsPerGrid = {{
     NumBackgroundPoints,
     NumForegroundPoints
-  }};
+  }}; // 将背景网格和前景网格的点数保存到一个数组中，方便后续使用
 
-  std::array<int,4> GridProcRanges;
+  std::array<int,4> GridProcRanges; // 定义一个数组来保存每个网格在所有进程上的点数区间，长度为4表示两个网格分别有开始和结束的索引
 
-  DecomposeDomain(NumPointsPerGrid, NumWorldProcs, GridProcRanges);
+  DecomposeDomain(NumPointsPerGrid, NumWorldProcs, GridProcRanges); // 将两个网格的点分配到所有进程上，得到每个网格在每个进程上的点数区间
 
-  bool BackgroundIsLocal = WorldRank >= GridProcRanges[0] && WorldRank < GridProcRanges[1];
-  bool ForegroundIsLocal = WorldRank >= GridProcRanges[2] && WorldRank < GridProcRanges[3];
+  bool BackgroundIsLocal = WorldRank >= GridProcRanges[0] && WorldRank < GridProcRanges[1]; // 判断当前进程是否拥有背景网格的点，如果当前进程的Rank在背景网格的点数区间内则为true，否则为false
+  bool ForegroundIsLocal = WorldRank >= GridProcRanges[2] && WorldRank < GridProcRanges[3]; // 判断当前进程是否拥有前景网格的点，如果当前进程的Rank在前景网格的点数区间内则为true，否则为false
 
   MPI_Comm BackgroundComm, ForegroundComm;
 
-  MPI_Comm_split(MPI_COMM_WORLD, BackgroundIsLocal ? 0 : MPI_UNDEFINED, WorldRank, &BackgroundComm);
-  MPI_Comm_split(MPI_COMM_WORLD, ForegroundIsLocal ? 0 : MPI_UNDEFINED, WorldRank, &ForegroundComm);
+  MPI_Comm_split(MPI_COMM_WORLD, BackgroundIsLocal ? 0 : MPI_UNDEFINED, WorldRank, &BackgroundComm); // 将所有拥有背景网格点的进程分成一个通信器，其他进程不参与通信
+  MPI_Comm_split(MPI_COMM_WORLD, ForegroundIsLocal ? 0 : MPI_UNDEFINED, WorldRank, &ForegroundComm); // 将所有拥有前景网格点的进程分成一个通信器，其他进程不参与通信
 
-  grid_data BackgroundData, ForegroundData;
+  grid_data BackgroundData, ForegroundData; // 定义两个grid_data结构体来保存背景网格和前景网格的相关信息，包括通信器、网格尺寸、周期性设置、本地范围、扩展范围等
 
   if (BackgroundIsLocal) {
     grid_data &Data = BackgroundData;
-    int NumGridProcs;
+    int NumGridProcs; // 获得背景网格通信器的进程数
     MPI_Comm_size(BackgroundComm, &NumGridProcs);
-    std::array<int,3> CartDims = CreateCartesianDecompDims(NumGridProcs, 2, {{0,0,1}});
-    std::array<int,3> CartPeriods = {{0,0,0}};
-    MPI_Cart_create(BackgroundComm, 2, CartDims.data(), CartPeriods.data(), 1, &Data.Comm);
-    MPI_Comm_free(&BackgroundComm);
+    std::array<int,3> CartDims = CreateCartesianDecompDims(NumGridProcs, 2, {{0,0,1}}); // 根据背景网格通信器的进程数和网格维度创建一个二维笛卡尔分解的维度数组，第三维为1表示不分解
+    std::array<int,3> CartPeriods = {{0,0,0}}; // 定义一个二维笛卡尔分解的周期性设置数组，全部为0表示非周期性
+    MPI_Cart_create(BackgroundComm, 2, CartDims.data(), CartPeriods.data(), 1, &Data.Comm); // 在背景网格通信器上创建一个二维笛卡尔通信器，使用前面定义的维度和周期性设置，允许重排序进程，并将新的通信器保存到Data.Comm中
+    MPI_Comm_free(&BackgroundComm); // 释放原来的背景网格通信器，因为我们已经有了新的笛卡尔通信器可以使用了
     Data.Size = BackgroundSize;
-    Data.Periodic = {{false,false,false}};
-    Data.LocalRange = CartesianDecomp(2, Data.Size, Data.Comm);
+    Data.Periodic = {{false,false,false}}; // 设置背景网格的尺寸和周期性设置，这里是一个N×N的二维网格，非周期性
+    Data.LocalRange = CartesianDecomp(2, Data.Size, Data.Comm); // 根据背景网格的尺寸和笛卡尔通信器，计算出每个进程上背景网格的本地范围，即每个进程负责的点的索引区间
     Data.NumLocalPoints =
       (long long)(Data.LocalRange[3] - Data.LocalRange[0]) *
       (long long)(Data.LocalRange[4] - Data.LocalRange[1]) *
-      (long long)(Data.LocalRange[5] - Data.LocalRange[2]);
+      (long long)(Data.LocalRange[5] - Data.LocalRange[2]); // 计算出每个进程上背景网格的本地点数，即本地范围在每个维度上的长度的乘积，因为第三维为1所以不影响点数
     // Pretend we have a halo
-    Data.ExtendedRange = Data.LocalRange;
+    Data.ExtendedRange = Data.LocalRange; // 将背景网格的扩展范围初始化为本地范围，后续会根据是否有邻居进程来调整扩展范围的大小
     for (int iDim = 0; iDim < 2; ++iDim) {
       if (Data.LocalRange[iDim] > 0) --Data.ExtendedRange[iDim];
       if (Data.LocalRange[3+iDim] < Data.Size[iDim]) ++Data.ExtendedRange[3+iDim];
-    }
+    } // 调整背景网格的扩展范围，如果当前进程在某个维度上有左邻居进程，则将扩展范围的开始索引减1，如果当前进程在某个维度上有右邻居进程，则将扩展范围的结束索引加1，这样就为每个进程的网格增加了一个halo层
     Data.NumExtendedPoints =
       (long long)(Data.ExtendedRange[3] - Data.ExtendedRange[0]) *
       (long long)(Data.ExtendedRange[4] - Data.ExtendedRange[1]) *
       (long long)(Data.ExtendedRange[5] - Data.ExtendedRange[2]);
-  }
+  } // 如果当前进程拥有背景网格的点，则根据背景网格的通信器、尺寸、周期性设置等信息，计算出背景网格在当前进程上的本地范围和扩展范围，并计算出本地点数和扩展点数
 
   if (ForegroundIsLocal) {
     grid_data &Data = ForegroundData;
@@ -206,7 +206,7 @@ void BoxInBox(int N, double RotateAngle) {
       (long long)(Data.ExtendedRange[5] - Data.ExtendedRange[2]);
   }
 
-  constexpr int BACKGROUND_ID = 1;
+  constexpr int BACKGROUND_ID = 1; // 定义背景网格和前景网格的组件ID，这里约定背景网格的ID为1，前景网格的ID为2
   constexpr int FOREGROUND_ID = 2;
 
   std::array<int,2> GridIDs = {{
@@ -214,7 +214,7 @@ void BoxInBox(int N, double RotateAngle) {
     FOREGROUND_ID,
   }};
 
-  std::array<ovk::optional<ovk::grid::params>,2> MaybeGridParams;
+  std::array<ovk::optional<ovk::grid::params>,2> MaybeGridParams; // 定义一个包含两个ovk::optional<ovk::grid::params>元素的数组，用于保存背景网格和前景网格的参数，如果某个网格在当前进程上不可见，则对应的参数保持为std::nullopt，否则根据网格的数据设置相应的参数，包括名称、维度、通信器、全局范围和本地范围等
 
   if (BackgroundIsLocal) {
     const grid_data &Data = BackgroundData;
@@ -236,7 +236,7 @@ void BoxInBox(int N, double RotateAngle) {
       .SetLocalRange({&Data.LocalRange[0], &Data.LocalRange[3]});
   }
 
-  Domain.CreateGrids(GridIDs, MaybeGridParams);
+  Domain.CreateGrids(GridIDs, MaybeGridParams); // 在域上创建两个网格，使用前面定义的GridIDs和MaybeGridParams数组，如果某个网格在当前进程上不可见，则对应的参数为std::nullopt，CreateGrids会根据参数自动处理不可见网格的创建
 
   constexpr int GEOMETRY_ID = 1;
   constexpr int STATE_ID = 2;
@@ -250,13 +250,13 @@ void BoxInBox(int N, double RotateAngle) {
 
   {
 
-    auto GeometryComponentHandle = Domain.EditComponent<ovk::geometry_component>(GEOMETRY_ID);
-    ovk::geometry_component &GeometryComponent = *GeometryComponentHandle;
+    auto GeometryComponentHandle = Domain.EditComponent<ovk::geometry_component>(GEOMETRY_ID);  // 获取域上几何组件的编辑句柄，并通过解引用获得几何组件的引用，以便后续对几何组件进行操作
+    ovk::geometry_component &GeometryComponent = *GeometryComponentHandle; // 获取域上状态组件的编辑句柄，并通过解引用获得状态组件的引用，以便后续对状态组件进行操作
 
     auto StateComponentHandle = Domain.EditComponent<ovk::state_component>(STATE_ID);
     ovk::state_component &StateComponent = *StateComponentHandle;
 
-    std::array<ovk::optional<ovk::geometry::params>,2> MaybeGeometryParams;
+    std::array<ovk::optional<ovk::geometry::params>,2> MaybeGeometryParams; // 定义一个包含两个ovk::optional<ovk::geometry::params>元素的数组，用于保存背景网格和前景网格的几何参数，如果某个网格在当前进程上不可见，则对应的参数保持为std::nullopt，否则根据网格的数据设置相应的参数，包括类型（均匀或定向均匀）等，这里如果旋转角度不为0，则前景网格使用定向均匀类型，否则使用均匀类型
     if (BackgroundIsLocal) {
       MaybeGeometryParams[0] = ovk::geometry::params()
         .SetType(ovk::geometry_type::UNIFORM);
@@ -267,23 +267,23 @@ void BoxInBox(int N, double RotateAngle) {
           ovk::geometry_type::UNIFORM);
     }
 
-    GeometryComponent.CreateGeometries(GridIDs, MaybeGeometryParams);
+    GeometryComponent.CreateGeometries(GridIDs, MaybeGeometryParams);  // 在几何组件上创建两个几何体，使用前面定义的GridIDs和MaybeGeometryParams数组，如果某个网格在当前进程上不可见，则对应的参数为std::nullopt，CreateGeometries会根据参数自动处理不可见网格的创建
 
     StateComponent.CreateStates(GridIDs);
 
     if (BackgroundIsLocal) {
       const grid_data &Data = BackgroundData;
-      const std::array<int,6> &LocalRange = Data.LocalRange;
-      auto GeometryHandle = GeometryComponent.EditGeometry(BACKGROUND_ID);
+      const std::array<int,6> &LocalRange = Data.LocalRange; // 获取背景网格的本地范围，即每个进程上背景网格的点的索引区间
+      auto GeometryHandle = GeometryComponent.EditGeometry(BACKGROUND_ID); // 获取背景网格对应的几何体的编辑句柄，并通过解引用获得几何体的引用，以便后续对几何体进行操作
       ovk::geometry &Geometry = *GeometryHandle;
-      auto CoordsHandle = Geometry.EditCoords();
-      ovk::array<ovk::distributed_field<double>> &Coords = *CoordsHandle;
-      for (int j = LocalRange[1]; j < LocalRange[4]; ++j) {
-        for (int i = LocalRange[0]; i < LocalRange[3]; ++i) {
-          double U = double(i)/double(BackgroundSize[0]-1);
-          double V = double(j)/double(BackgroundSize[1]-1);
-          Coords(0)(i,j,0) = 2.*(U-0.5);
-          Coords(1)(i,j,0) = 2.*(V-0.5);
+      auto CoordsHandle = Geometry.EditCoords(); // 获取背景网格对应的几何体的坐标的编辑句柄，并通过解引用获得坐标的引用，以便后续对坐标进行操作
+      ovk::array<ovk::distributed_field<double>> &Coords = *CoordsHandle; // 获取背景网格对应的几何体的坐标，这里是一个包含三个分量的数组，每个分量都是一个分布式场，表示每个点在该分量上的坐标值
+      for (int j = LocalRange[1]; j < LocalRange[4]; ++j) { // 遍历背景网格的本地范围内的点的索引，按照j在外层，i在内层的顺序，这样可以保证内存访问的局部性，从而提高性能
+        for (int i = LocalRange[0]; i < LocalRange[3]; ++i) { // 对于每个点，根据其在网格中的位置计算出对应的坐标值，这里假设背景网格是一个从-1到1的均匀网格，所以坐标值可以通过将点的索引i和j分别除以网格尺寸减1来得到一个0到1之间的值，然后再乘以2并减去1来得到一个-1到1之间的值，最后将这些值赋给对应分量的坐标场
+          double U = double(i)/double(BackgroundSize[0]-1); // 计算点的索引i在网格尺寸上的相对位置，得到一个0到1之间的值
+          double V = double(j)/double(BackgroundSize[1]-1); // 计算点的索引j在网格尺寸上的相对位置，得到一个0到1之间的值
+          Coords(0)(i,j,0) = 2.*(U-0.5); // 将相对位置U转换为一个-1到1之间的坐标值，并赋给坐标场的第0分量
+          Coords(1)(i,j,0) = 2.*(V-0.5); // 将相对位置V转换为一个-1到1之间的坐标值，并赋给坐标场的第1分量
         }
       }
     }
@@ -292,7 +292,7 @@ void BoxInBox(int N, double RotateAngle) {
       std::array<std::array<double,2>,2> RotationMatrix = {{
         {{std::cos(RotateAngle), -std::sin(RotateAngle)}},
         {{std::sin(RotateAngle), std::cos(RotateAngle)}}
-      }};
+      }}; // 定义一个二维旋转矩阵，根据输入的旋转角度计算出对应的旋转矩阵元素，这里使用了标准的二维旋转矩阵公式，第一行是[cos(theta), -sin(theta)]，第二行是[sin(theta), cos(theta)]，其中theta是旋转角度
       const grid_data &Data = ForegroundData;
       const std::array<int,6> &LocalRange = Data.LocalRange;
       auto GeometryHandle = GeometryComponent.EditGeometry(FOREGROUND_ID);
@@ -301,9 +301,9 @@ void BoxInBox(int N, double RotateAngle) {
       ovk::array<ovk::distributed_field<double>> &Coords = *CoordsHandle;
       for (int j = LocalRange[1]; j < LocalRange[4]; ++j) {
         for (int i = LocalRange[0]; i < LocalRange[3]; ++i) {
-          double U = double(i)/double(ForegroundSize[0]-1);
+          double U = double(i)/double(ForegroundSize[0]-1); // 计算点的索引i在前景网格尺寸上的相对位置，得到一个0到1之间的值
           double V = double(j)/double(ForegroundSize[1]-1);
-          Coords(0)(i,j,0) = RotationMatrix[0][0]*(U-0.5)+RotationMatrix[0][1]*(V-0.5);
+          Coords(0)(i,j,0) = RotationMatrix[0][0]*(U-0.5)+RotationMatrix[0][1]*(V-0.5); // 将相对位置U和V通过旋转矩阵进行旋转变换，得到新的坐标值，并赋给坐标场的第0分量，这里先将U和V分别减去0.5来将它们转换为一个-0.5到0.5之间的值，然后再通过旋转矩阵进行线性变换，得到新的坐标值
           Coords(1)(i,j,0) = RotationMatrix[1][0]*(U-0.5)+RotationMatrix[1][1]*(V-0.5);
         }
       }
