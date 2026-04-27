@@ -68,6 +68,10 @@ if(HAVE_CGNS)
   list(APPEND LOCAL_TARGETS BoxInBoxCGNS)
   list(APPEND CXX_TARGETS BoxInBoxCGNS)
 
+  add_executable(overkit_wing_body "overkit_wing_body.cpp")
+  list(APPEND LOCAL_TARGETS overkit_wing_body)
+  list(APPEND CXX_TARGETS overkit_wing_body)
+
   add_executable(CGNSMinimal CGNSMinimal.cpp)
   list(APPEND LOCAL_TARGETS CGNSMinimal)
   list(APPEND CXX_TARGETS CGNSMinimal)
