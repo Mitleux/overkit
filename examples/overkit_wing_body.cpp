@@ -14,6 +14,9 @@
 #include <string>
 #include <memory>
 #include <array>
+#include <algorithm>
+#include <cctype>
+#include <sstream>
 #include <stdexcept>
 
 #include <mpi.h>
@@ -45,6 +48,114 @@ static ovk::range MakeRange3(int ni, int nj, int nk) {
 
 static long long FlattenIndex(int i, int j, int k, int ni, int nj) {
     return (static_cast<long long>(k) * nj + j) * ni + i;
+}
+
+static std::string ToLowerCopy(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return text;
+}
+
+static bool CaseInsensitiveContains(const std::string &text, const std::string &pattern) {
+    if (pattern.empty()) {
+        return true;
+    }
+    return ToLowerCopy(text).find(ToLowerCopy(pattern)) != std::string::npos;
+}
+
+struct CgnsZoneSelection {
+    int base = 0;
+    int zone = 0;
+    std::string baseName;
+    std::string zoneName;
+    int indexDim = 0;
+    CGNS_ENUMT(ZoneType_t) zoneType = CGNS_ENUMV(ZoneTypeNull);
+    cgsize_t size[3][3] = {{0}};
+};
+
+static CgnsZoneSelection FindStructuredZone(int fn, const std::string &preferredName) {
+    int numBases = 0;
+    CGNS_CHECK(cg_nbases(fn, &numBases));
+    if (numBases < 1) {
+        throw std::runtime_error("CGNS file has no bases.");
+    }
+
+    std::vector<CgnsZoneSelection> candidates;
+    for (int base = 1; base <= numBases; ++base) {
+        char baseName[33] = {0};
+        int cellDim = 0;
+        int physDim = 0;
+        CGNS_CHECK(cg_base_read(fn, base, baseName, &cellDim, &physDim));
+
+        int numZones = 0;
+        CGNS_CHECK(cg_nzones(fn, base, &numZones));
+        for (int zone = 1; zone <= numZones; ++zone) {
+            CgnsZoneSelection candidate;
+            candidate.base = base;
+            candidate.zone = zone;
+            candidate.baseName = baseName;
+
+            char zoneName[33] = {0};
+            CGNS_CHECK(cg_zone_read(fn, base, zone, zoneName, &candidate.size[0][0]));
+            candidate.zoneName = zoneName;
+
+            CGNS_CHECK(cg_zone_type(fn, base, zone, &candidate.zoneType));
+            if (candidate.zoneType != CGNS_ENUMV(Structured)) {
+                continue;
+            }
+
+            CGNS_CHECK(cg_index_dim(fn, base, zone, &candidate.indexDim));
+            candidates.push_back(candidate);
+        }
+    }
+
+    if (candidates.empty()) {
+        throw std::runtime_error("CGNS file has no structured zones.");
+    }
+
+    if (!preferredName.empty()) {
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            if (CaseInsensitiveContains(candidates[i].zoneName, preferredName) ||
+                CaseInsensitiveContains(candidates[i].baseName, preferredName)) {
+                return candidates[i];
+            }
+        }
+    }
+
+    if (candidates.size() == 1) {
+        return candidates[0];
+    }
+
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        if (candidates[i].indexDim == 0) {
+            continue;
+        }
+        bool uniqueIndexDim = true;
+        for (size_t j = 0; j < candidates.size(); ++j) {
+            if (i != j && candidates[j].indexDim == candidates[i].indexDim) {
+                uniqueIndexDim = false;
+                break;
+            }
+        }
+        if (uniqueIndexDim) {
+            return candidates[i];
+        }
+    }
+
+    std::string message = "Multiple structured zones found; unable to choose one automatically. Candidates:";
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        message += " [base ";
+        message += std::to_string(candidates[i].base);
+        message += " zone ";
+        message += std::to_string(candidates[i].zone);
+        message += ": ";
+        message += candidates[i].zoneName;
+        message += ", indexDim=";
+        message += std::to_string(candidates[i].indexDim);
+        message += "]";
+    }
+    throw std::runtime_error(message);
 }
 
 static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int indexDim,
@@ -361,46 +472,27 @@ int main(int argc, char *argv[]) {
         CGNS_CHECK(cg_open("wing.cgns", CG_MODE_READ, &fnWing));
         CGNS_CHECK(cg_open("body.cgns", CG_MODE_READ, &fnBody));
 
-            int baseW = 1;
-        int zoneW = 1;
-        int baseB = 1;
-        int zoneB = 1;
+        CgnsZoneSelection wingZone = FindStructuredZone(fnWing, "Wing");
+        CgnsZoneSelection bodyZone = FindStructuredZone(fnBody, "Body");
 
-            int wingIndexDim = 0;
-            int bodyIndexDim = 0;
-
-            CGNS_CHECK(cg_index_dim(fnWing, baseW, zoneW, &wingIndexDim));
-            CGNS_CHECK(cg_index_dim(fnBody, baseB, zoneB, &bodyIndexDim));
-            if (wingIndexDim != bodyIndexDim) {
-                throw std::runtime_error("Wing and body CGNS files must use the same index dimension.");
-            }
-            if (wingIndexDim != 2 && wingIndexDim != 3) {
-                throw std::runtime_error("Only 2D or 3D structured CGNS zones are supported.");
-            }
-
-        CGNS_ENUMT(ZoneType_t) wingZoneType = CGNS_ENUMV(Structured);
-        CGNS_ENUMT(ZoneType_t) bodyZoneType = CGNS_ENUMV(Structured);
-
-        CGNS_CHECK(cg_zone_type(fnWing, baseW, zoneW, &wingZoneType));
-        CGNS_CHECK(cg_zone_type(fnBody, baseB, zoneB, &bodyZoneType));
-        if (wingZoneType != CGNS_ENUMV(Structured) || bodyZoneType != CGNS_ENUMV(Structured)) {
-            throw std::runtime_error("This example only supports structured CGNS zones.");
+        if (wingZone.indexDim != bodyZone.indexDim) {
+            throw std::runtime_error("Wing and body CGNS files must use the same index dimension.");
+        }
+        if (wingZone.indexDim != 2 && wingZone.indexDim != 3) {
+            throw std::runtime_error("Only 2D or 3D structured CGNS zones are supported.");
         }
 
-        cgsize_t wingSize[3][3] = {{0}};
-        cgsize_t bodySize[3][3] = {{0}};
+        std::cout << "Selected Wing zone: base " << wingZone.base << " zone " << wingZone.zone
+            << " (" << wingZone.zoneName << ")" << std::endl;
+        std::cout << "Selected Body zone: base " << bodyZone.base << " zone " << bodyZone.zone
+            << " (" << bodyZone.zoneName << ")" << std::endl;
 
-        char wingZoneName[33] = {0};
-        char bodyZoneName[33] = {0};
-        CGNS_CHECK(cg_zone_read(fnWing, baseW, zoneW, wingZoneName, &wingSize[0][0]));
-        CGNS_CHECK(cg_zone_read(fnBody, baseB, zoneB, bodyZoneName, &bodySize[0][0]));
-
-        int niW = int(wingSize[0][0]);
-        int njW = int(wingSize[0][1]);
-        int nkW = (wingIndexDim == 3) ? int(wingSize[0][2]) : 1;
-        int niB = int(bodySize[0][0]);
-        int njB = int(bodySize[0][1]);
-        int nkB = (bodyIndexDim == 3) ? int(bodySize[0][2]) : 1;
+        int niW = int(wingZone.size[0][0]);
+        int njW = int(wingZone.size[0][1]);
+        int nkW = (wingZone.indexDim == 3) ? int(wingZone.size[0][2]) : 1;
+        int niB = int(bodyZone.size[0][0]);
+        int njB = int(bodyZone.size[0][1]);
+        int nkB = (bodyZone.indexDim == 3) ? int(bodyZone.size[0][2]) : 1;
 
         ovk::range wingRange = MakeRange3(niW, njW, nkW);
         ovk::range bodyRange = MakeRange3(niB, njB, nkB);
@@ -431,13 +523,15 @@ int main(int argc, char *argv[]) {
             {
                 auto geomHandle = geomComp.EditGeometry(WING_ID);
                 ovk::geometry &geom = *geomHandle;
-                FillGeometryFromCGNS(fnWing, baseW, zoneW, niW, njW, nkW, wingIndexDim, geom);
+                FillGeometryFromCGNS(fnWing, wingZone.base, wingZone.zone, niW, njW, nkW,
+                    wingZone.indexDim, geom);
             }
 
             {
                 auto geomHandle = geomComp.EditGeometry(BODY_ID);
                 ovk::geometry &geom = *geomHandle;
-                FillGeometryFromCGNS(fnBody, baseB, zoneB, niB, njB, nkB, bodyIndexDim, geom);
+                FillGeometryFromCGNS(fnBody, bodyZone.base, bodyZone.zone, niB, njB, nkB,
+                    bodyZone.indexDim, geom);
             }
 
             {
@@ -457,14 +551,14 @@ int main(int argc, char *argv[]) {
             {
                 auto stateHandle = stateComp.EditState(WING_ID);
                 ovk::state &state = *stateHandle;
-                FillStateFromCGNS(fnWing, baseW, zoneW, wingIndexDim, wingRange, state, "FarField",
+                FillStateFromCGNS(fnWing, wingZone.base, wingZone.zone, wingZone.indexDim, wingRange, state, "FarField",
                     "ViscousWall");
             }
 
             {
                 auto stateHandle = stateComp.EditState(BODY_ID);
                 ovk::state &state = *stateHandle;
-                FillStateFromCGNS(fnBody, baseB, zoneB, bodyIndexDim, bodyRange, state, "FarField",
+                FillStateFromCGNS(fnBody, bodyZone.base, bodyZone.zone, bodyZone.indexDim, bodyRange, state, "FarField",
                     "ViscousWall");
             }
         }
