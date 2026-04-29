@@ -51,6 +51,20 @@ static long long FlattenIndex(int i, int j, int k, int ni, int nj) {
     return (static_cast<long long>(k) * nj + j) * ni + i;
 }
 
+static std::string ToLowerCopy(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return text;
+}
+
+static bool ContainsToken(const std::string &text, const std::string &token) {
+    if (token.empty()) {
+        return false;
+    }
+    return ToLowerCopy(text).find(ToLowerCopy(token)) != std::string::npos;
+}
+
 struct CgnsZoneSelection {
     int base = 0;
     int zone = 0;
@@ -59,6 +73,15 @@ struct CgnsZoneSelection {
     int indexDim = 0;
     CGNS_ENUMT(ZoneType_t) zoneType = CGNS_ENUMV(ZoneTypeNull);
     cgsize_t size[3][3] = {{0}};
+};
+
+struct CgnsBocoInfo {
+    std::string name;
+    std::string familyName;
+};
+
+struct CgnsFamilyInfo {
+    std::string name;
 };
 
 struct BoundingBox {
@@ -117,7 +140,109 @@ struct LoadedGridSpec {
     CgnsZoneSelection zone;
     ovk::range range;
     BoundingBox bounds;
+    std::vector<CgnsBocoInfo> bocos;
+    std::vector<CgnsFamilyInfo> families;
+    bool hasWingTag = false;
+    bool hasFarTag = false;
+    bool isOverlapCandidate = false;
 };
+
+static std::vector<CgnsBocoInfo> CollectZoneBocos(int fn, int base, int zone) {
+    std::vector<CgnsBocoInfo> bocos;
+    int nbocos = 0;
+    CGNS_CHECK(cg_nbocos(fn, base, zone, &nbocos));
+
+    for (int iBoco = 1; iBoco <= nbocos; ++iBoco) {
+        char name[33] = {};
+        CGNS_BCType_t type;
+        CGNS_PointSetType_t ptsetType;
+        cgsize_t npnts = 0;
+        int normalIndex[3] = {0, 0, 0};
+        cgsize_t normalListSize = 0;
+        CGNS_ENUMT(DataType_t) normalDataType = CGNS_ENUMV(RealDouble);
+        int ndataset = 0;
+
+        CGNS_CHECK(cg_boco_info(fn, base, zone, iBoco, name, &type, &ptsetType, &npnts,
+            normalIndex, &normalListSize, &normalDataType, &ndataset));
+
+        CgnsBocoInfo info;
+        info.name = name;
+        bocos.push_back(info);
+    }
+
+    return bocos;
+}
+
+static std::vector<CgnsFamilyInfo> CollectBaseFamilies(int fn, int base) {
+    std::vector<CgnsFamilyInfo> families;
+    int nfamilies = 0;
+    CGNS_CHECK(cg_nfamilies(fn, base, &nfamilies));
+
+    for (int iFam = 1; iFam <= nfamilies; ++iFam) {
+        char familyName[33] = {0};
+        int nboco = 0;
+        int ngeos = 0;
+        CGNS_CHECK(cg_family_read(fn, base, iFam, familyName, &nboco, &ngeos));
+
+        CgnsFamilyInfo info;
+        info.name = familyName;
+        families.push_back(info);
+    }
+
+    return families;
+}
+
+static bool HasTag(const std::vector<CgnsBocoInfo> &bocos, const std::vector<CgnsFamilyInfo> &families,
+    const std::string &zoneName, const std::string &token) {
+
+    if (ContainsToken(zoneName, token)) {
+        return true;
+    }
+
+    for (size_t i = 0; i < bocos.size(); ++i) {
+        if (ContainsToken(bocos[i].name, token) || ContainsToken(bocos[i].familyName, token)) {
+            return true;
+        }
+    }
+
+    for (size_t i = 0; i < families.size(); ++i) {
+        if (ContainsToken(families[i].name, token)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void PrintZoneIdentity(const LoadedGridSpec &spec) {
+    std::cout << "\n[Zone info] " << spec.sourceLabel << ":" << spec.zone.zoneName << std::endl;
+    std::cout << "  zone name: " << spec.zone.zoneName << std::endl;
+
+    std::cout << "  BC names:";
+    if (spec.bocos.empty()) {
+        std::cout << " <none>";
+    } else {
+        for (size_t i = 0; i < spec.bocos.size(); ++i) {
+            std::cout << (i == 0 ? " " : ", ") << spec.bocos[i].name;
+        }
+    }
+    std::cout << std::endl;
+
+    std::cout << "  Family names:";
+    if (spec.families.empty()) {
+        std::cout << " <none>";
+    } else {
+        for (size_t i = 0; i < spec.families.size(); ++i) {
+            std::cout << (i == 0 ? " " : ", ") << spec.families[i].name;
+        }
+    }
+    std::cout << std::endl;
+
+    std::cout << "  tag match: WING=" << (spec.hasWingTag ? "yes" : "no")
+        << ", FAR=" << (spec.hasFarTag ? "yes" : "no")
+        << ", overlapCandidate=" << (spec.isOverlapCandidate ? "yes" : "no")
+        << std::endl;
+}
 
 static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int indexDim,
     const std::string &bcNameToMatch, const ovk::range &globalRange) {
@@ -517,6 +642,11 @@ int main(int argc, char *argv[]) {
             int nj = int(spec.zone.size[0][1]);
             int nk = (spec.zone.indexDim == 3) ? int(spec.zone.size[0][2]) : 1;
             spec.range = MakeRange3(ni, nj, nk);
+            spec.bocos = CollectZoneBocos(fnWing, spec.zone.base, spec.zone.zone);
+            spec.families = CollectBaseFamilies(fnWing, spec.zone.base);
+            spec.hasWingTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "WING");
+            spec.hasFarTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "FAR");
+            spec.isOverlapCandidate = spec.hasWingTag || spec.hasFarTag;
             loadedGrids.push_back(spec);
         }
 
@@ -530,6 +660,11 @@ int main(int argc, char *argv[]) {
             int nj = int(spec.zone.size[0][1]);
             int nk = (spec.zone.indexDim == 3) ? int(spec.zone.size[0][2]) : 1;
             spec.range = MakeRange3(ni, nj, nk);
+            spec.bocos = CollectZoneBocos(fnBody, spec.zone.base, spec.zone.zone);
+            spec.families = CollectBaseFamilies(fnBody, spec.zone.base);
+            spec.hasWingTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "WING");
+            spec.hasFarTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "FAR");
+            spec.isOverlapCandidate = spec.hasWingTag || spec.hasFarTag;
             loadedGrids.push_back(spec);
         }
 
@@ -591,6 +726,7 @@ int main(int argc, char *argv[]) {
                 std::string label = spec.sourceLabel + ":" + spec.zone.zoneName;
                 loadedGrids[i].bounds = ComputeGeometryBounds(geomComp.Geometry(spec.id));
                 PrintGeometryBounds(loadedGrids[i].bounds, label.c_str());
+                PrintZoneIdentity(loadedGrids[i]);
             }
         }
 
@@ -622,22 +758,28 @@ int main(int argc, char *argv[]) {
             int overlappablePairCount = 0;
             for (size_t iWing = 0; iWing < loadedGrids.size(); ++iWing) {
                 if (loadedGrids[iWing].sourceLabel != "Wing") continue;
+                if (!loadedGrids[iWing].isOverlapCandidate) continue;
                 for (size_t iBody = 0; iBody < loadedGrids.size(); ++iBody) {
                     if (loadedGrids[iBody].sourceLabel != "Body") continue;
+                    if (!loadedGrids[iBody].isOverlapCandidate) continue;
 
                     const double nearDistance = 0.10 * std::max(
                         GeometryBoundsDiagonal(loadedGrids[iWing].bounds),
                         GeometryBoundsDiagonal(loadedGrids[iBody].bounds));
 
-                        if (!ShouldEnableOverlappable(loadedGrids[iWing].bounds,
+                    if (!ShouldEnableOverlappable(loadedGrids[iWing].bounds,
                             loadedGrids[iBody].bounds, nearDistance, 0.01)) {
                         continue;
                     }
 
-                        std::cout << "Overlappable candidate: Wing zone "
-                            << loadedGrids[iWing].zone.zoneName
-                            << " <-> Body zone "
-                            << loadedGrids[iBody].zone.zoneName << std::endl;
+                    std::cout << "Overlappable candidate: Wing zone "
+                        << loadedGrids[iWing].zone.zoneName
+                        << " <-> Body zone "
+                        << loadedGrids[iBody].zone.zoneName << std::endl;
+                    std::cout << "  Wing tags: WING=" << (loadedGrids[iWing].hasWingTag ? "yes" : "no")
+                        << ", FAR=" << (loadedGrids[iWing].hasFarTag ? "yes" : "no") << std::endl;
+                    std::cout << "  Body tags: WING=" << (loadedGrids[iBody].hasWingTag ? "yes" : "no")
+                        << ", FAR=" << (loadedGrids[iBody].hasFarTag ? "yes" : "no") << std::endl;
 
                     const ovk::elem<int,2> wingBody(loadedGrids[iWing].id, loadedGrids[iBody].id);
                     const ovk::elem<int,2> bodyWing(loadedGrids[iBody].id, loadedGrids[iWing].id);
