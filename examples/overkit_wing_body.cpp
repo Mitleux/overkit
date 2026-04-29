@@ -16,6 +16,7 @@
 #include <array>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <sstream>
 #include <stdexcept>
 
@@ -58,6 +59,12 @@ struct CgnsZoneSelection {
     int indexDim = 0;
     CGNS_ENUMT(ZoneType_t) zoneType = CGNS_ENUMV(ZoneTypeNull);
     cgsize_t size[3][3] = {{0}};
+};
+
+struct BoundingBox {
+    std::array<double,3> Min = {{0.0, 0.0, 0.0}};
+    std::array<double,3> Max = {{0.0, 0.0, 0.0}};
+    bool Valid = false;
 };
 
 static std::vector<CgnsZoneSelection> CollectStructuredZones(int fn) {
@@ -109,6 +116,7 @@ struct LoadedGridSpec {
     std::string sourceLabel;
     CgnsZoneSelection zone;
     ovk::range range;
+    BoundingBox bounds;
 };
 
 static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int indexDim,
@@ -312,13 +320,11 @@ static int CountOrphans(const ovk::state &state) {
     return orphanCount;
 }
 
-static void PrintGeometryBounds(const ovk::geometry &geom, const char *label) {
+static BoundingBox ComputeGeometryBounds(const ovk::geometry &geom) {
     const ovk::array<ovk::distributed_field<double>> &coords = geom.Coords();
     const ovk::range &range = geom.Grid().LocalRange();
 
-    double minX = 0.0, maxX = 0.0;
-    double minY = 0.0, maxY = 0.0;
-    double minZ = 0.0, maxZ = 0.0;
+    BoundingBox bounds;
     bool first = true;
 
     for (int k = range.Begin(2); k < range.End(2); ++k) {
@@ -328,26 +334,59 @@ static void PrintGeometryBounds(const ovk::geometry &geom, const char *label) {
                 double y = coords(1)(i, j, k);
                 double z = coords(2)(i, j, k);
                 if (first) {
-                    minX = maxX = x;
-                    minY = maxY = y;
-                    minZ = maxZ = z;
+                    bounds.Min[0] = bounds.Max[0] = x;
+                    bounds.Min[1] = bounds.Max[1] = y;
+                    bounds.Min[2] = bounds.Max[2] = z;
                     first = false;
                 } else {
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
-                    if (z < minZ) minZ = z;
-                    if (z > maxZ) maxZ = z;
+                    if (x < bounds.Min[0]) bounds.Min[0] = x;
+                    if (x > bounds.Max[0]) bounds.Max[0] = x;
+                    if (y < bounds.Min[1]) bounds.Min[1] = y;
+                    if (y > bounds.Max[1]) bounds.Max[1] = y;
+                    if (z < bounds.Min[2]) bounds.Min[2] = z;
+                    if (z > bounds.Max[2]) bounds.Max[2] = z;
                 }
             }
         }
     }
 
+    bounds.Valid = !first;
+    return bounds;
+}
+
+static void PrintGeometryBounds(const BoundingBox &bounds, const char *label) {
+    if (!bounds.Valid) {
+        std::cout << label << " bounds: <empty>" << std::endl;
+        return;
+    }
+
     std::cout << label << " bounds: "
-        << "X[" << minX << ", " << maxX << "] "
-        << "Y[" << minY << ", " << maxY << "] "
-        << "Z[" << minZ << ", " << maxZ << "]" << std::endl;
+        << "X[" << bounds.Min[0] << ", " << bounds.Max[0] << "] "
+        << "Y[" << bounds.Min[1] << ", " << bounds.Max[1] << "] "
+        << "Z[" << bounds.Min[2] << ", " << bounds.Max[2] << "]" << std::endl;
+}
+
+static double GeometryBoundsDiagonal(const BoundingBox &bounds) {
+    if (!bounds.Valid) return 0.0;
+    double dx = bounds.Max[0] - bounds.Min[0];
+    double dy = bounds.Max[1] - bounds.Min[1];
+    double dz = bounds.Max[2] - bounds.Min[2];
+    return std::sqrt(dx*dx + dy*dy + dz*dz);
+}
+
+static double AxisSeparation(double minA, double maxA, double minB, double maxB) {
+    if (maxA < minB) return minB - maxA;
+    if (maxB < minA) return minA - maxB;
+    return 0.0;
+}
+
+static bool BoundsOverlapOrNear(const BoundingBox &a, const BoundingBox &b, double nearDistance) {
+    if (!a.Valid || !b.Valid) return false;
+    double dx = AxisSeparation(a.Min[0], a.Max[0], b.Min[0], b.Max[0]);
+    double dy = AxisSeparation(a.Min[1], a.Max[1], b.Min[1], b.Max[1]);
+    double dz = AxisSeparation(a.Min[2], a.Max[2], b.Min[2], b.Max[2]);
+    double dist = std::sqrt(dx*dx + dy*dy + dz*dz);
+    return dist <= nearDistance;
 }
 
 static void PrintConnectivitySummary(const ovk::connectivity_component &connComp,
@@ -514,8 +553,8 @@ int main(int argc, char *argv[]) {
                     spec.range, state, "FarField", "ViscousWall");
 
                 std::string label = spec.sourceLabel + ":" + spec.zone.zoneName;
-                const ovk::geometry &geomConst = geomComp.Geometry(spec.id);
-                PrintGeometryBounds(geomConst, label.c_str());
+                loadedGrids[i].bounds = ComputeGeometryBounds(geomComp.Geometry(spec.id));
+                PrintGeometryBounds(loadedGrids[i].bounds, label.c_str());
             }
         }
 
@@ -544,10 +583,23 @@ int main(int argc, char *argv[]) {
             opts.SetEdgeSmoothing(ovk::ALL_GRIDS, 2);
             opts.SetFringeSize(ovk::ALL_GRIDS, 2);
 
-            for (size_t iWing = 0; iWing < wingGridIDs.size(); ++iWing) {
-                for (size_t iBody = 0; iBody < bodyGridIDs.size(); ++iBody) {
-                    const ovk::elem<int,2> wingBody(wingGridIDs[iWing], bodyGridIDs[iBody]);
-                    const ovk::elem<int,2> bodyWing(bodyGridIDs[iBody], wingGridIDs[iWing]);
+            int overlappablePairCount = 0;
+            for (size_t iWing = 0; iWing < loadedGrids.size(); ++iWing) {
+                if (loadedGrids[iWing].sourceLabel != "Wing") continue;
+                for (size_t iBody = 0; iBody < loadedGrids.size(); ++iBody) {
+                    if (loadedGrids[iBody].sourceLabel != "Body") continue;
+
+                    const double nearDistance = 0.10 * std::max(
+                        GeometryBoundsDiagonal(loadedGrids[iWing].bounds),
+                        GeometryBoundsDiagonal(loadedGrids[iBody].bounds));
+
+                    if (!BoundsOverlapOrNear(loadedGrids[iWing].bounds, loadedGrids[iBody].bounds,
+                            nearDistance)) {
+                        continue;
+                    }
+
+                    const ovk::elem<int,2> wingBody(loadedGrids[iWing].id, loadedGrids[iBody].id);
+                    const ovk::elem<int,2> bodyWing(loadedGrids[iBody].id, loadedGrids[iWing].id);
 
                     opts.SetOverlappable(wingBody, true);
                     opts.SetOverlappable(bodyWing, true);
@@ -560,8 +612,11 @@ int main(int argc, char *argv[]) {
                     opts.SetMinimizeOverlap(wingBody, true);
                     opts.SetDisjointConnections(wingBody, true);
                     opts.SetDisjointConnections(bodyWing, true);
+                    ++overlappablePairCount;
                 }
             }
+
+            std::cout << "Enabled overlappable Wing/Body pairs: " << overlappablePairCount << std::endl;
         }
 
         std::cout << "Starting overset assembly..." << std::endl;
