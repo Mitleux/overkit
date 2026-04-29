@@ -50,20 +50,6 @@ static long long FlattenIndex(int i, int j, int k, int ni, int nj) {
     return (static_cast<long long>(k) * nj + j) * ni + i;
 }
 
-static std::string ToLowerCopy(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return text;
-}
-
-static bool CaseInsensitiveContains(const std::string &text, const std::string &pattern) {
-    if (pattern.empty()) {
-        return true;
-    }
-    return ToLowerCopy(text).find(ToLowerCopy(pattern)) != std::string::npos;
-}
-
 struct CgnsZoneSelection {
     int base = 0;
     int zone = 0;
@@ -74,14 +60,14 @@ struct CgnsZoneSelection {
     cgsize_t size[3][3] = {{0}};
 };
 
-static CgnsZoneSelection FindStructuredZone(int fn, const std::string &preferredName) {
+static std::vector<CgnsZoneSelection> CollectStructuredZones(int fn) {
     int numBases = 0;
     CGNS_CHECK(cg_nbases(fn, &numBases));
     if (numBases < 1) {
         throw std::runtime_error("CGNS file has no bases.");
     }
 
-    std::vector<CgnsZoneSelection> candidates;
+    std::vector<CgnsZoneSelection> zones;
     for (int base = 1; base <= numBases; ++base) {
         char baseName[33] = {0};
         int cellDim = 0;
@@ -106,57 +92,24 @@ static CgnsZoneSelection FindStructuredZone(int fn, const std::string &preferred
             }
 
             CGNS_CHECK(cg_index_dim(fn, base, zone, &candidate.indexDim));
-            candidates.push_back(candidate);
+            zones.push_back(candidate);
         }
     }
 
-    if (candidates.empty()) {
+    if (zones.empty()) {
         throw std::runtime_error("CGNS file has no structured zones.");
     }
 
-    if (!preferredName.empty()) {
-        for (size_t i = 0; i < candidates.size(); ++i) {
-            if (CaseInsensitiveContains(candidates[i].zoneName, preferredName) ||
-                CaseInsensitiveContains(candidates[i].baseName, preferredName)) {
-                return candidates[i];
-            }
-        }
-    }
-
-    if (candidates.size() == 1) {
-        return candidates[0];
-    }
-
-    for (size_t i = 0; i < candidates.size(); ++i) {
-        if (candidates[i].indexDim == 0) {
-            continue;
-        }
-        bool uniqueIndexDim = true;
-        for (size_t j = 0; j < candidates.size(); ++j) {
-            if (i != j && candidates[j].indexDim == candidates[i].indexDim) {
-                uniqueIndexDim = false;
-                break;
-            }
-        }
-        if (uniqueIndexDim) {
-            return candidates[i];
-        }
-    }
-
-    std::string message = "Multiple structured zones found; unable to choose one automatically. Candidates:";
-    for (size_t i = 0; i < candidates.size(); ++i) {
-        message += " [base ";
-        message += std::to_string(candidates[i].base);
-        message += " zone ";
-        message += std::to_string(candidates[i].zone);
-        message += ": ";
-        message += candidates[i].zoneName;
-        message += ", indexDim=";
-        message += std::to_string(candidates[i].indexDim);
-        message += "]";
-    }
-    throw std::runtime_error(message);
+    return zones;
 }
+
+struct LoadedGridSpec {
+    int id = 0;
+    int fn = 0;
+    std::string sourceLabel;
+    CgnsZoneSelection zone;
+    ovk::range range;
+};
 
 static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int indexDim,
     const std::string &bcNameToMatch, const ovk::range &globalRange) {
@@ -472,96 +425,101 @@ int main(int argc, char *argv[]) {
         CGNS_CHECK(cg_open("wing.cgns", CG_MODE_READ, &fnWing));
         CGNS_CHECK(cg_open("body.cgns", CG_MODE_READ, &fnBody));
 
-        CgnsZoneSelection wingZone = FindStructuredZone(fnWing, "Wing");
-        CgnsZoneSelection bodyZone = FindStructuredZone(fnBody, "Body");
+        std::vector<CgnsZoneSelection> wingZones = CollectStructuredZones(fnWing);
+        std::vector<CgnsZoneSelection> bodyZones = CollectStructuredZones(fnBody);
 
-        if (wingZone.indexDim != bodyZone.indexDim) {
-            throw std::runtime_error("Wing and body CGNS files must use the same index dimension.");
+        std::vector<LoadedGridSpec> loadedGrids;
+        loadedGrids.reserve(wingZones.size() + bodyZones.size());
+
+        int nextGridID = 1;
+        for (size_t i = 0; i < wingZones.size(); ++i) {
+            LoadedGridSpec spec;
+            spec.id = nextGridID++;
+            spec.fn = fnWing;
+            spec.sourceLabel = "Wing";
+            spec.zone = wingZones[i];
+            int ni = int(spec.zone.size[0][0]);
+            int nj = int(spec.zone.size[0][1]);
+            int nk = (spec.zone.indexDim == 3) ? int(spec.zone.size[0][2]) : 1;
+            spec.range = MakeRange3(ni, nj, nk);
+            loadedGrids.push_back(spec);
         }
-        if (wingZone.indexDim != 2 && wingZone.indexDim != 3) {
-            throw std::runtime_error("Only 2D or 3D structured CGNS zones are supported.");
+
+        for (size_t i = 0; i < bodyZones.size(); ++i) {
+            LoadedGridSpec spec;
+            spec.id = nextGridID++;
+            spec.fn = fnBody;
+            spec.sourceLabel = "Body";
+            spec.zone = bodyZones[i];
+            int ni = int(spec.zone.size[0][0]);
+            int nj = int(spec.zone.size[0][1]);
+            int nk = (spec.zone.indexDim == 3) ? int(spec.zone.size[0][2]) : 1;
+            spec.range = MakeRange3(ni, nj, nk);
+            loadedGrids.push_back(spec);
         }
 
-        std::cout << "Selected Wing zone: base " << wingZone.base << " zone " << wingZone.zone
-            << " (" << wingZone.zoneName << ")" << std::endl;
-        std::cout << "Selected Body zone: base " << bodyZone.base << " zone " << bodyZone.zone
-            << " (" << bodyZone.zoneName << ")" << std::endl;
+        std::cout << "Wing structured zones loaded: " << wingZones.size() << std::endl;
+        std::cout << "Body structured zones loaded: " << bodyZones.size() << std::endl;
 
-        int niW = int(wingZone.size[0][0]);
-        int njW = int(wingZone.size[0][1]);
-        int nkW = (wingZone.indexDim == 3) ? int(wingZone.size[0][2]) : 1;
-        int niB = int(bodyZone.size[0][0]);
-        int njB = int(bodyZone.size[0][1]);
-        int nkB = (bodyZone.indexDim == 3) ? int(bodyZone.size[0][2]) : 1;
+        std::vector<int> gridIDs;
+        gridIDs.reserve(loadedGrids.size());
+        std::vector<int> wingGridIDs;
+        std::vector<int> bodyGridIDs;
+        for (size_t i = 0; i < loadedGrids.size(); ++i) {
+            gridIDs.push_back(loadedGrids[i].id);
+            if (loadedGrids[i].sourceLabel == "Wing") {
+                wingGridIDs.push_back(loadedGrids[i].id);
+            } else if (loadedGrids[i].sourceLabel == "Body") {
+                bodyGridIDs.push_back(loadedGrids[i].id);
+            }
+        }
 
-        ovk::range wingRange = MakeRange3(niW, njW, nkW);
-        ovk::range bodyRange = MakeRange3(niB, njB, nkB);
-
-        std::array<int,2> gridIDs = {{WING_ID, BODY_ID}};
-        std::array<ovk::optional<ovk::grid::params>,2> maybeGridParams;
-        maybeGridParams[0] = ovk::grid::params()
-            .SetName("Wing")
-            .SetDimension(3)
-            .SetComm(MPI_COMM_WORLD)
-            .SetGlobalRange(wingRange)
-            .SetLocalRange(wingRange);
-        maybeGridParams[1] = ovk::grid::params()
-            .SetName("Body")
-            .SetDimension(3)
-            .SetComm(MPI_COMM_WORLD)
-            .SetGlobalRange(bodyRange)
-            .SetLocalRange(bodyRange);
-
-        domain.CreateGrids(gridIDs, maybeGridParams);
+        for (size_t i = 0; i < loadedGrids.size(); ++i) {
+            const LoadedGridSpec &spec = loadedGrids[i];
+            ovk::grid::params gridParams = ovk::grid::params()
+                .SetName(spec.sourceLabel + ":" + spec.zone.zoneName)
+                .SetDimension(3)
+                .SetComm(MPI_COMM_WORLD)
+                .SetGlobalRange(spec.range)
+                .SetLocalRange(spec.range);
+            domain.CreateGrid(spec.id, ovk::optional<ovk::grid::params>(gridParams));
+        }
 
         domain.CreateComponent<ovk::geometry_component>(1);
+        domain.CreateComponent<ovk::state_component>(2);
         {
             auto geomCompHandle = domain.EditComponent<ovk::geometry_component>(1);
             auto &geomComp = *geomCompHandle;
-            geomComp.CreateGeometries(gridIDs);
-
-            {
-                auto geomHandle = geomComp.EditGeometry(WING_ID);
-                ovk::geometry &geom = *geomHandle;
-                FillGeometryFromCGNS(fnWing, wingZone.base, wingZone.zone, niW, njW, nkW,
-                    wingZone.indexDim, geom);
-            }
-
-            {
-                auto geomHandle = geomComp.EditGeometry(BODY_ID);
-                ovk::geometry &geom = *geomHandle;
-                FillGeometryFromCGNS(fnBody, bodyZone.base, bodyZone.zone, niB, njB, nkB,
-                    bodyZone.indexDim, geom);
-            }
-
-            {
-                const ovk::geometry &wingGeom = geomComp.Geometry(WING_ID);
-                const ovk::geometry &bodyGeom = geomComp.Geometry(BODY_ID);
-                PrintGeometryBounds(wingGeom, "Wing");
-                PrintGeometryBounds(bodyGeom, "Body");
-            }
-        }
-
-        domain.CreateComponent<ovk::state_component>(2);
-        {
             auto stateCompHandle = domain.EditComponent<ovk::state_component>(2);
             auto &stateComp = *stateCompHandle;
-            stateComp.CreateStates(gridIDs);
 
-            {
-                auto stateHandle = stateComp.EditState(WING_ID);
-                ovk::state &state = *stateHandle;
-                FillStateFromCGNS(fnWing, wingZone.base, wingZone.zone, wingZone.indexDim, wingRange, state, "FarField",
-                    "ViscousWall");
-            }
+            for (size_t i = 0; i < loadedGrids.size(); ++i) {
+                const LoadedGridSpec &spec = loadedGrids[i];
+                int ni = int(spec.zone.size[0][0]);
+                int nj = int(spec.zone.size[0][1]);
+                int nk = (spec.zone.indexDim == 3) ? int(spec.zone.size[0][2]) : 1;
 
-            {
-                auto stateHandle = stateComp.EditState(BODY_ID);
+                geomComp.CreateGeometry(spec.id, ovk::optional<ovk::geometry::params>(ovk::geometry::params()
+                    .SetType(ovk::geometry_type::CURVILINEAR)));
+                stateComp.CreateState(spec.id);
+
+                auto geomHandle = geomComp.EditGeometry(spec.id);
+                ovk::geometry &geom = *geomHandle;
+                FillGeometryFromCGNS(spec.fn, spec.zone.base, spec.zone.zone, ni, nj, nk,
+                    spec.zone.indexDim, geom);
+
+                auto stateHandle = stateComp.EditState(spec.id);
                 ovk::state &state = *stateHandle;
-                FillStateFromCGNS(fnBody, bodyZone.base, bodyZone.zone, bodyZone.indexDim, bodyRange, state, "FarField",
-                    "ViscousWall");
+                FillStateFromCGNS(spec.fn, spec.zone.base, spec.zone.zone, spec.zone.indexDim,
+                    spec.range, state, "FarField", "ViscousWall");
+
+                std::string label = spec.sourceLabel + ":" + spec.zone.zoneName;
+                const ovk::geometry &geomConst = geomComp.Geometry(spec.id);
+                PrintGeometryBounds(geomConst, label.c_str());
             }
         }
+
+        std::cout << "Loaded " << loadedGrids.size() << " grids from both CGNS files." << std::endl;
 
         cg_close(fnWing);
         cg_close(fnBody);
@@ -582,21 +540,28 @@ int main(int argc, char *argv[]) {
             auto optsHandle = assembler.EditOptions();
             auto &opts = *optsHandle;
 
-            opts.SetOverlappable(ovk::elem<int,2>(WING_ID, BODY_ID), true);
-            opts.SetOverlappable(ovk::elem<int,2>(BODY_ID, WING_ID), true);
-            opts.SetCutBoundaryHoles(ovk::elem<int,2>(WING_ID, BODY_ID), true);
-            opts.SetOccludes(ovk::elem<int,2>(WING_ID, BODY_ID), ovk::occludes::ALL);
-            opts.SetOccludes(ovk::elem<int,2>(BODY_ID, WING_ID), ovk::occludes::NONE);
-            opts.SetConnectionType(ovk::elem<int,2>(WING_ID, BODY_ID),
-                ovk::connection_type::LINEAR);
-            opts.SetConnectionType(ovk::elem<int,2>(BODY_ID, WING_ID),
-                ovk::connection_type::LINEAR);
-            opts.SetFringeSize(WING_ID, 2);
-            opts.SetFringeSize(BODY_ID, 2);
-            opts.SetEdgePadding(ovk::elem<int,2>(WING_ID, BODY_ID), 1);
-            opts.SetMinimizeOverlap(ovk::elem<int,2>(WING_ID, BODY_ID), true);
-            opts.SetDisjointConnections(ovk::elem<int,2>(WING_ID, BODY_ID), true);
-            opts.SetDisjointConnections(ovk::elem<int,2>(BODY_ID, WING_ID), true);
+            opts.SetInferBoundaries(ovk::ALL_GRIDS, true);
+            opts.SetEdgeSmoothing(ovk::ALL_GRIDS, 2);
+            opts.SetFringeSize(ovk::ALL_GRIDS, 2);
+
+            for (size_t iWing = 0; iWing < wingGridIDs.size(); ++iWing) {
+                for (size_t iBody = 0; iBody < bodyGridIDs.size(); ++iBody) {
+                    const ovk::elem<int,2> wingBody(wingGridIDs[iWing], bodyGridIDs[iBody]);
+                    const ovk::elem<int,2> bodyWing(bodyGridIDs[iBody], wingGridIDs[iWing]);
+
+                    opts.SetOverlappable(wingBody, true);
+                    opts.SetOverlappable(bodyWing, true);
+                    opts.SetCutBoundaryHoles(wingBody, true);
+                    opts.SetOccludes(wingBody, ovk::occludes::ALL);
+                    opts.SetOccludes(bodyWing, ovk::occludes::NONE);
+                    opts.SetConnectionType(wingBody, ovk::connection_type::LINEAR);
+                    opts.SetConnectionType(bodyWing, ovk::connection_type::LINEAR);
+                    opts.SetEdgePadding(wingBody, 1);
+                    opts.SetMinimizeOverlap(wingBody, true);
+                    opts.SetDisjointConnections(wingBody, true);
+                    opts.SetDisjointConnections(bodyWing, true);
+                }
+            }
         }
 
         std::cout << "Starting overset assembly..." << std::endl;
@@ -605,31 +570,11 @@ int main(int argc, char *argv[]) {
 
         {
             const auto &stateComp = domain.Component<ovk::state_component>(2);
-            const ovk::state &wingState = stateComp.State(WING_ID);
-            const ovk::state &bodyState = stateComp.State(BODY_ID);
-
-            std::cout << "Wing orphan points: " << CountOrphans(wingState) << std::endl;
-            std::cout << "Body orphan points: " << CountOrphans(bodyState) << std::endl;
-        }
-
-        const auto &connComp = domain.Component<ovk::connectivity_component>(4);
-
-        std::array<std::pair<int, int>, 2> gridPairs = {{
-            std::make_pair(WING_ID, BODY_ID),
-            std::make_pair(BODY_ID, WING_ID)
-        }};
-
-        for (size_t iPair = 0; iPair < gridPairs.size(); ++iPair) {
-            int donorGrid = gridPairs[iPair].first;
-            int recvGrid = gridPairs[iPair].second;
-
-            std::cout << "\n=== Connections: Grid " << donorGrid
-                << " (donor) -> Grid " << recvGrid << " (receiver) ===\n";
-
-            try {
-                PrintConnectivitySummary(connComp, donorGrid, recvGrid);
-            } catch (const std::exception &) {
-                std::cout << "No connectivity data for this grid pair.\n";
+            for (size_t i = 0; i < loadedGrids.size(); ++i) {
+                const LoadedGridSpec &spec = loadedGrids[i];
+                const ovk::state &state = stateComp.State(spec.id);
+                std::cout << spec.sourceLabel << ":" << spec.zone.zoneName
+                    << " orphan points: " << CountOrphans(state) << std::endl;
             }
         }
 
