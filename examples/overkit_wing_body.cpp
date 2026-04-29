@@ -380,13 +380,49 @@ static double AxisSeparation(double minA, double maxA, double minB, double maxB)
     return 0.0;
 }
 
-static bool BoundsOverlapOrNear(const BoundingBox &a, const BoundingBox &b, double nearDistance) {
+static double AxisOverlap(double minA, double maxA, double minB, double maxB) {
+    return std::min(maxA, maxB) - std::max(minA, minB);
+}
+
+static bool ShouldEnableOverlappable(const BoundingBox &a, const BoundingBox &b,
+    double nearDistance, double minThicknessRatio) {
+
     if (!a.Valid || !b.Valid) return false;
-    double dx = AxisSeparation(a.Min[0], a.Max[0], b.Min[0], b.Max[0]);
-    double dy = AxisSeparation(a.Min[1], a.Max[1], b.Min[1], b.Max[1]);
-    double dz = AxisSeparation(a.Min[2], a.Max[2], b.Min[2], b.Max[2]);
-    double dist = std::sqrt(dx*dx + dy*dy + dz*dz);
-    return dist <= nearDistance;
+
+    double gapX = AxisSeparation(a.Min[0], a.Max[0], b.Min[0], b.Max[0]);
+    double gapY = AxisSeparation(a.Min[1], a.Max[1], b.Min[1], b.Max[1]);
+    double gapZ = AxisSeparation(a.Min[2], a.Max[2], b.Min[2], b.Max[2]);
+
+    bool separated = (gapX > 0.0 || gapY > 0.0 || gapZ > 0.0);
+    double gapDistance = std::sqrt(gapX*gapX + gapY*gapY + gapZ*gapZ);
+
+    double overlapX = AxisOverlap(a.Min[0], a.Max[0], b.Min[0], b.Max[0]);
+    double overlapY = AxisOverlap(a.Min[1], a.Max[1], b.Min[1], b.Max[1]);
+    double overlapZ = AxisOverlap(a.Min[2], a.Max[2], b.Min[2], b.Max[2]);
+
+    int overlapAxes = 0;
+    if (overlapX > 0.0) ++overlapAxes;
+    if (overlapY > 0.0) ++overlapAxes;
+    if (overlapZ > 0.0) ++overlapAxes;
+
+    double diagA = GeometryBoundsDiagonal(a);
+    double diagB = GeometryBoundsDiagonal(b);
+    double refScale = std::max(diagA, diagB);
+    double minThickness = minThicknessRatio * refScale;
+
+    // 1) AABB 相交：必须有实际重叠厚度，不能只是“贴边”。
+    if (!separated) {
+        double thickness = std::min(overlapX, std::min(overlapY, overlapZ));
+        return thickness > minThickness && overlapAxes >= 2;
+    }
+
+    // 2) AABB 不相交但距离很近：需要在至少两个方向上具有有效邻近关系，
+    //    这样才更像候选 overset 区，而不是完全无关的块。
+    if (gapDistance > nearDistance) {
+        return false;
+    }
+
+    return overlapAxes >= 2;
 }
 
 static void PrintConnectivitySummary(const ovk::connectivity_component &connComp,
@@ -593,10 +629,15 @@ int main(int argc, char *argv[]) {
                         GeometryBoundsDiagonal(loadedGrids[iWing].bounds),
                         GeometryBoundsDiagonal(loadedGrids[iBody].bounds));
 
-                    if (!BoundsOverlapOrNear(loadedGrids[iWing].bounds, loadedGrids[iBody].bounds,
-                            nearDistance)) {
+                        if (!ShouldEnableOverlappable(loadedGrids[iWing].bounds,
+                            loadedGrids[iBody].bounds, nearDistance, 0.01)) {
                         continue;
                     }
+
+                        std::cout << "Overlappable candidate: Wing zone "
+                            << loadedGrids[iWing].zone.zoneName
+                            << " <-> Body zone "
+                            << loadedGrids[iBody].zone.zoneName << std::endl;
 
                     const ovk::elem<int,2> wingBody(loadedGrids[iWing].id, loadedGrids[iBody].id);
                     const ovk::elem<int,2> bodyWing(loadedGrids[iBody].id, loadedGrids[iWing].id);
