@@ -18,6 +18,8 @@
 #include <cctype>
 #include <cmath>
 #include <sstream>
+#include <set>
+#include <map>
 #include <stdexcept>
 
 #include <mpi.h>
@@ -46,18 +48,18 @@ static ovk::range MakeRange3(int ni, int nj, int nk) {
     range.End(2) = nk;
     return range;
 }
-
+// 将 3D 索引 (i,j,k) 转换为 1D 索引，假设数据以 C 顺序存储（i 变化最快，k 变化最慢）
 static long long FlattenIndex(int i, int j, int k, int ni, int nj) {
     return (static_cast<long long>(k) * nj + j) * ni + i;
 }
-
+// 将字符串转换为小写副本，以便进行不区分大小写的比较
 static std::string ToLowerCopy(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
     return text;
 }
-
+// 检查文本中是否包含指定的 token，比较时不区分大小写
 static bool ContainsToken(const std::string &text, const std::string &token) {
     if (token.empty()) {
         return false;
@@ -90,6 +92,11 @@ struct BoundingBox {
     bool Valid = false;
 };
 
+struct StateFlagField {
+    const char *Name;
+    ovk::state_flags Flag;
+};
+// 从 CGNS 文件中收集所有结构化区域的信息，包括它们所属的基、区域名称、尺寸、类型等
 static std::vector<CgnsZoneSelection> CollectStructuredZones(int fn) {
     int numBases = 0;
     CGNS_CHECK(cg_nbases(fn, &numBases));
@@ -104,6 +111,9 @@ static std::vector<CgnsZoneSelection> CollectStructuredZones(int fn) {
         int physDim = 0;
         CGNS_CHECK(cg_base_read(fn, base, baseName, &cellDim, &physDim));
 
+        std::cout << "[CGNS] base " << base << ": " << baseName
+            << " (cellDim=" << cellDim << ", physDim=" << physDim << ")" << std::endl;
+
         int numZones = 0;
         CGNS_CHECK(cg_nzones(fn, base, &numZones));
         for (int zone = 1; zone <= numZones; ++zone) {
@@ -115,6 +125,8 @@ static std::vector<CgnsZoneSelection> CollectStructuredZones(int fn) {
             char zoneName[33] = {0};
             CGNS_CHECK(cg_zone_read(fn, base, zone, zoneName, &candidate.size[0][0]));
             candidate.zoneName = zoneName;
+
+            std::cout << "  [CGNS] zone " << zone << ": " << candidate.zoneName << std::endl;
 
             CGNS_CHECK(cg_zone_type(fn, base, zone, &candidate.zoneType));
             if (candidate.zoneType != CGNS_ENUMV(Structured)) {
@@ -137,6 +149,7 @@ struct LoadedGridSpec {
     int id = 0;
     int fn = 0;
     std::string sourceLabel;
+    std::string role;
     CgnsZoneSelection zone;
     ovk::range range;
     BoundingBox bounds;
@@ -214,6 +227,12 @@ static bool HasTag(const std::vector<CgnsBocoInfo> &bocos, const std::vector<Cgn
     return false;
 }
 
+static std::string DetermineRole(const LoadedGridSpec &spec) {
+    if (spec.hasWingTag) return "WING";
+    if (spec.hasFarTag) return "FAR";
+    return "LIVE";
+}
+
 static void PrintZoneIdentity(const LoadedGridSpec &spec) {
     std::cout << "\n[Zone info] " << spec.sourceLabel << ":" << spec.zone.zoneName << std::endl;
     std::cout << "  zone name: " << spec.zone.zoneName << std::endl;
@@ -242,6 +261,146 @@ static void PrintZoneIdentity(const LoadedGridSpec &spec) {
         << ", FAR=" << (spec.hasFarTag ? "yes" : "no")
         << ", overlapCandidate=" << (spec.isOverlapCandidate ? "yes" : "no")
         << std::endl;
+}
+
+static void WriteAssembledCgns(const char *path, const std::vector<LoadedGridSpec> &grids,
+    const ovk::geometry_component &geomComp, const ovk::state_component &stateComp) {
+
+    std::cerr << "Writing assembled CGNS file: " << path << std::endl;
+
+    constexpr StateFlagField StateFlagFields[] = {
+        {"SF_ACTIVE", ovk::state_flags::ACTIVE},
+        {"SF_DOMAIN_BOUNDARY", ovk::state_flags::DOMAIN_BOUNDARY},
+        {"SF_INTERNAL_BOUNDARY", ovk::state_flags::INTERNAL_BOUNDARY},
+        {"SF_OVERLAPPED", ovk::state_flags::OVERLAPPED},
+        {"SF_INFERRED_DOMAIN_BOUNDARY", ovk::state_flags::INFERRED_DOMAIN_BOUNDARY},
+        {"SF_BOUNDARY_HOLE", ovk::state_flags::BOUNDARY_HOLE},
+        {"SF_OCCLUDED", ovk::state_flags::OCCLUDED},
+        {"SF_FRINGE", ovk::state_flags::FRINGE},
+        {"SF_OUTER_FRINGE", ovk::state_flags::OUTER_FRINGE},
+        {"SF_INNER_FRINGE", ovk::state_flags::INNER_FRINGE},
+        {"SF_OVERLAP_MINIMIZED", ovk::state_flags::OVERLAP_MINIMIZED},
+        {"SF_RECEIVER", ovk::state_flags::RECEIVER},
+        {"SF_ORPHAN", ovk::state_flags::ORPHAN},
+        {"SF_DEBUG1", ovk::state_flags::DEBUG1},
+        {"SF_DEBUG2", ovk::state_flags::DEBUG2},
+        {"SF_DEBUG3", ovk::state_flags::DEBUG3},
+        {"SF_DEBUG4", ovk::state_flags::DEBUG4},
+        {"SF_DEBUG5", ovk::state_flags::DEBUG5}
+    };
+
+    int file = 0;
+    int base = 0;
+    int zone = 0;
+    int coord = 0;
+    int sol = 0;
+    int field = 0;
+    int family = 0;
+    int familyName = 0;
+
+    CGNS_CHECK(cg_open(path, CG_MODE_WRITE, &file));
+    CGNS_CHECK(cg_base_write(file, "WingBodyAssembled", 3, 3, &base));
+
+    std::set<std::string> zoneRoleNames;
+    std::set<std::string> inputBocoNames;
+    std::set<std::string> inputFamilyNames;
+    for (size_t iGrid = 0; iGrid < grids.size(); ++iGrid) {
+        zoneRoleNames.insert(grids[iGrid].role);
+        for (size_t i = 0; i < grids[iGrid].bocos.size(); ++i) {
+            inputBocoNames.insert(grids[iGrid].bocos[i].name);
+        }
+        for (size_t i = 0; i < grids[iGrid].families.size(); ++i) {
+            inputFamilyNames.insert(grids[iGrid].families[i].name);
+        }
+    }
+
+    std::map<std::string, int> roleFamilies;
+    for (std::set<std::string>::const_iterator it = zoneRoleNames.begin(); it != zoneRoleNames.end(); ++it) {
+        CGNS_CHECK(cg_family_write(file, base, it->c_str(), &family));
+        roleFamilies[*it] = family;
+    }
+
+    CGNS_CHECK(cg_family_write(file, base, "INPUT_BCS", &family));
+    roleFamilies["INPUT_BCS"] = family;
+    CGNS_CHECK(cg_family_write(file, base, "INPUT_FAMILIES", &family));
+    roleFamilies["INPUT_FAMILIES"] = family;
+
+    for (std::set<std::string>::const_iterator it = inputBocoNames.begin(); it != inputBocoNames.end(); ++it) {
+        CGNS_CHECK(cg_family_name_write(file, base, roleFamilies["INPUT_BCS"], it->c_str(), "INPUT_BCS"));
+    }
+    for (std::set<std::string>::const_iterator it = inputFamilyNames.begin(); it != inputFamilyNames.end(); ++it) {
+        CGNS_CHECK(cg_family_name_write(file, base, roleFamilies["INPUT_FAMILIES"], it->c_str(), "INPUT_FAMILIES"));
+    }
+
+    for (size_t iGrid = 0; iGrid < grids.size(); ++iGrid) {
+        const LoadedGridSpec &spec = grids[iGrid];
+        const ovk::geometry &geom = geomComp.Geometry(spec.id);
+        const ovk::state &state = stateComp.State(spec.id);
+        const ovk::array<ovk::distributed_field<double>> &coords = geom.Coords();
+        const ovk::distributed_field<ovk::state_flags> &flags = state.Flags();
+        const ovk::range &range = geom.Grid().LocalRange();
+
+        const int ni = range.Size(0);
+        const int nj = range.Size(1);
+        const int nk = range.Size(2);
+
+        const cgsize_t zoneSize[3][3] = {
+            {cgsize_t(ni), cgsize_t(nj), cgsize_t(nk)},
+            {cgsize_t(ni - 1), cgsize_t(nj - 1), cgsize_t(nk - 1)},
+            {cgsize_t(ni), cgsize_t(nj), cgsize_t(nk)}
+        };
+
+        std::string zoneName = spec.role + "_" + spec.sourceLabel + "_" + spec.zone.zoneName;
+        CGNS_CHECK(cg_zone_write(file, base, zoneName.c_str(), reinterpret_cast<const cgsize_t *>(zoneSize),
+            CGNS_ENUMV(Structured), &zone));
+
+        if (roleFamilies.find(spec.role) != roleFamilies.end()) {
+            CGNS_CHECK(cg_family_name_write(file, base, roleFamilies[spec.role], zoneName.c_str(),
+                spec.role.c_str()));
+        }
+
+        std::vector<double> x((size_t)ni * nj * nk);
+        std::vector<double> y((size_t)ni * nj * nk);
+        std::vector<double> z((size_t)ni * nj * nk);
+        std::vector<int> stateValues((size_t)ni * nj * nk);
+
+        long long iPoint = 0;
+        for (int k = range.Begin(2); k < range.End(2); ++k) {
+            for (int j = range.Begin(1); j < range.End(1); ++j) {
+                for (int i = range.Begin(0); i < range.End(0); ++i, ++iPoint) {
+                    x[(size_t)iPoint] = coords(0)(i, j, k);
+                    y[(size_t)iPoint] = coords(1)(i, j, k);
+                    z[(size_t)iPoint] = coords(2)(i, j, k);
+                }
+            }
+        }
+
+        CGNS_CHECK(cg_coord_write(file, base, zone, CGNS_ENUMV(RealDouble), "CoordinateX",
+            x.data(), &coord));
+        CGNS_CHECK(cg_coord_write(file, base, zone, CGNS_ENUMV(RealDouble), "CoordinateY",
+            y.data(), &coord));
+        CGNS_CHECK(cg_coord_write(file, base, zone, CGNS_ENUMV(RealDouble), "CoordinateZ",
+            z.data(), &coord));
+
+        CGNS_CHECK(cg_sol_write(file, base, zone, "OverkitState", CGNS_ENUMV(Vertex), &sol));
+
+        for (size_t f = 0; f < sizeof(StateFlagFields)/sizeof(StateFlagFields[0]); ++f) {
+            iPoint = 0;
+            for (int k = range.Begin(2); k < range.End(2); ++k) {
+                for (int j = range.Begin(1); j < range.End(1); ++j) {
+                    for (int i = range.Begin(0); i < range.End(0); ++i, ++iPoint) {
+                        stateValues[(size_t)iPoint] =
+                            ((flags(i, j, k) & StateFlagFields[f].Flag) != ovk::state_flags::NONE) ? 1 : 0;
+                    }
+                }
+            }
+
+            CGNS_CHECK(cg_field_write(file, base, zone, sol, CGNS_ENUMV(Integer),
+                StateFlagFields[f].Name, stateValues.data(), &field));
+        }
+    }
+
+    CGNS_CHECK(cg_close(file));
 }
 
 static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int indexDim,
@@ -647,6 +806,7 @@ int main(int argc, char *argv[]) {
             spec.hasWingTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "WING");
             spec.hasFarTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "FAR");
             spec.isOverlapCandidate = spec.hasWingTag || spec.hasFarTag;
+            spec.role = DetermineRole(spec);
             loadedGrids.push_back(spec);
         }
 
@@ -665,6 +825,7 @@ int main(int argc, char *argv[]) {
             spec.hasWingTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "WING");
             spec.hasFarTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "FAR");
             spec.isOverlapCandidate = spec.hasWingTag || spec.hasFarTag;
+            spec.role = DetermineRole(spec);
             loadedGrids.push_back(spec);
         }
 
@@ -805,6 +966,12 @@ int main(int argc, char *argv[]) {
         std::cout << "Starting overset assembly..." << std::endl;
         assembler.Assemble();
         std::cout << "Assembly finished." << std::endl;
+
+        {
+            const auto &geomComp = domain.Component<ovk::geometry_component>(1);
+            const auto &stateComp = domain.Component<ovk::state_component>(2);
+            WriteAssembledCgns("wing_body_assembled.cgns", loadedGrids, geomComp, stateComp);
+        }
 
         {
             const auto &stateComp = domain.Component<ovk::state_component>(2);
