@@ -67,24 +67,117 @@ static bool ContainsToken(const std::string &text, const std::string &token) {
     return ToLowerCopy(text).find(ToLowerCopy(token)) != std::string::npos;
 }
 
-// 以“Far”为核心的边界名模糊匹配：
+static std::vector<std::string> SplitBoundaryTokens(const std::string &text) {
+    std::vector<std::string> tokens;
+    std::string current;
+
+    for (size_t i = 0; i < text.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        if (std::isalnum(c)) {
+            if (!current.empty()) {
+                unsigned char prev = static_cast<unsigned char>(text[i - 1]);
+                bool camelBreak = std::islower(prev) && std::isupper(c);
+                bool alphaDigitBreak = (std::isalpha(prev) && std::isdigit(c)) ||
+                    (std::isdigit(prev) && std::isalpha(c));
+                if (camelBreak || alphaDigitBreak) {
+                    tokens.push_back(ToLowerCopy(current));
+                    current.clear();
+                }
+            }
+
+            current.push_back(static_cast<char>(std::tolower(c)));
+        } else if (!current.empty()) {
+            tokens.push_back(ToLowerCopy(current));
+            current.clear();
+        }
+    }
+
+    if (!current.empty()) {
+        tokens.push_back(ToLowerCopy(current));
+    }
+
+    return tokens;
+}
+
+// 通用边界名模糊匹配：
 // - 支持精确匹配
-// - 支持不区分大小写的子串匹配
-// - 当目标名本身就包含 Far 时，优先按 Far 这个关键字做宽松匹配
+// - 支持不区分大小写的整体子串匹配
+// - 支持按下划线/连字符/CamelCase 拆分后的 token 互相匹配
 static bool MatchesBoundaryName(const std::string &name, const std::string &target) {
     if (name == target) {
         return true;
     }
 
-    if (ContainsToken(name, target)) {
+    if (ContainsToken(name, target) || ContainsToken(target, name)) {
         return true;
     }
 
-    if (ContainsToken(target, "Far")) {
-        return ContainsToken(name, "Far");
+    std::vector<std::string> nameTokens = SplitBoundaryTokens(name);
+    std::vector<std::string> targetTokens = SplitBoundaryTokens(target);
+
+    for (size_t i = 0; i < targetTokens.size(); ++i) {
+        for (size_t j = 0; j < nameTokens.size(); ++j) {
+            if (ContainsToken(nameTokens[j], targetTokens[i]) ||
+                ContainsToken(targetTokens[i], nameTokens[j])) {
+                return true;
+            }
+        }
     }
 
     return false;
+}
+
+struct BoundaryMatchConfig {
+    std::string DomainBoundaryName = "Far";
+    std::string InternalBoundaryName = "ViscousWall";
+};
+
+static bool StartsWith(const std::string &text, const std::string &prefix) {
+    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+}
+
+static BoundaryMatchConfig ParseBoundaryMatchConfig(int argc, char *argv[]) {
+    BoundaryMatchConfig config;
+    std::vector<std::string> positional;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+
+        if (arg == "-d" || arg == "--domain-boundary") {
+            if (i + 1 < argc) {
+                config.DomainBoundaryName = argv[++i];
+            }
+            continue;
+        }
+        if (StartsWith(arg, "--domain-boundary=")) {
+            config.DomainBoundaryName = arg.substr(std::string("--domain-boundary=").size());
+            continue;
+        }
+
+        if (arg == "-i" || arg == "--internal-boundary") {
+            if (i + 1 < argc) {
+                config.InternalBoundaryName = argv[++i];
+            }
+            continue;
+        }
+        if (StartsWith(arg, "--internal-boundary=")) {
+            config.InternalBoundaryName = arg.substr(std::string("--internal-boundary=").size());
+            continue;
+        }
+
+        if (!arg.empty() && arg[0] != '-') {
+            positional.push_back(arg);
+        }
+    }
+
+    if (!positional.empty()) {
+        config.DomainBoundaryName = positional[0];
+    }
+    if (positional.size() > 1) {
+        config.InternalBoundaryName = positional[1];
+    }
+
+    return config;
 }
 
 struct CgnsZoneSelection {
@@ -855,8 +948,12 @@ int main(int argc, char *argv[]) {
 
     int fnWing = 0;
     int fnBody = 0;
+    BoundaryMatchConfig boundaryConfig = ParseBoundaryMatchConfig(argc, argv);
 
     try {
+        std::cout << "[config] domain boundary pattern: " << boundaryConfig.DomainBoundaryName << std::endl;
+        std::cout << "[config] internal boundary pattern: " << boundaryConfig.InternalBoundaryName << std::endl;
+
         auto context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
             .SetComm(MPI_COMM_WORLD)
             .SetStatusLoggingThreshold(1)));
@@ -967,7 +1064,8 @@ int main(int argc, char *argv[]) {
                 auto stateHandle = stateComp.EditState(spec.id);
                 ovk::state &state = *stateHandle;
                 FillStateFromCGNS(spec.fn, spec.zone.base, spec.zone.zone, spec.zone.indexDim,
-                    spec.range, state, "Far", "ViscousWall");
+                    spec.range, state, boundaryConfig.DomainBoundaryName,
+                    boundaryConfig.InternalBoundaryName);
 
                 std::string label = spec.sourceLabel + ":" + spec.zone.zoneName;
                 loadedGrids[i].bounds = ComputeGeometryBounds(geomComp.Geometry(spec.id));
