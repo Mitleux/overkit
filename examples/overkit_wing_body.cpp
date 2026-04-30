@@ -413,6 +413,23 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
     const int ni = globalRange.Size(0);
     const int nj = globalRange.Size(1);
 
+    auto PointSetTypeName = [](CGNS_PointSetType_t ptsetType) -> const char * {
+        if (ptsetType == CGNS_ENUMV(PointRange)) return "PointRange";
+        if (ptsetType == CGNS_ENUMV(PointList)) return "PointList";
+        return "Other";
+    };
+
+    std::cerr << "[debug] GetBoundaryPoints: base=" << base
+        << ", zone=" << zone
+        << ", indexDim=" << indexDim
+        << ", match=\"" << bcNameToMatch << "\""
+        << ", globalRange=[" << globalRange.Begin(0) << ":" << globalRange.End(0)
+        << ", " << globalRange.Begin(1) << ":" << globalRange.End(1)
+        << ", " << globalRange.Begin(2) << ":" << globalRange.End(2) << "]"
+        << std::endl;
+    std::cerr << "[debug]   zone dimensions: ni=" << ni << ", nj=" << nj
+        << ", nbocos=" << nbocos << std::endl;
+
     for (int iBoco = 1; iBoco <= nbocos; ++iBoco) {
         char name[33] = {};
         CGNS_BCType_t type;
@@ -426,12 +443,35 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
         CGNS_CHECK(cg_boco_info(fn, base, zone, iBoco, name, &type, &ptsetType, &npnts,
             normalIndex, &normalListSize, &normalDataType, &ndataset));
 
-        if (type == CGNS_ENUMV(BCTypeNull)) continue;
-        if (bcNameToMatch != name) continue;
+        std::cerr << "[debug]   boco " << iBoco
+            << ": name=\"" << name << "\""
+            << ", type=" << int(type)
+            << ", ptsetType=" << PointSetTypeName(ptsetType)
+            << " (" << int(ptsetType) << ")"
+            << ", npnts=" << npnts
+            << ", ndataset=" << ndataset
+            << std::endl;
+
+        if (type == CGNS_ENUMV(BCTypeNull)) {
+            std::cerr << "[debug]     skipped: BCTypeNull" << std::endl;
+            continue;
+        }
+        if (bcNameToMatch != name) {
+            std::cerr << "[debug]     skipped: name does not match target" << std::endl;
+            continue;
+        }
+
+        std::cerr << "[debug]     matched target BC name, reading points..." << std::endl;
 
         if (ptsetType == CGNS_ENUMV(PointRange)) {
             cgsize_t bocoRange[6] = {0, 0, 0, 0, 0, 0};
             CGNS_CHECK(cg_boco_read(fn, base, zone, iBoco, bocoRange, nullptr));
+
+            std::cerr << "[debug]     PointRange raw = ["
+                << bocoRange[0] << ", " << bocoRange[1] << ", "
+                << bocoRange[2] << ", " << bocoRange[3] << ", "
+                << bocoRange[4] << ", " << bocoRange[5] << "]"
+                << std::endl;
 
             int kBegin = 0;
             int kEnd = 1;
@@ -440,16 +480,26 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
                 kEnd = int(bocoRange[5]);
             }
 
+            std::cerr << "[debug]     expanded loops: i=[" << int(bocoRange[0]) - 1 << ", "
+                << int(bocoRange[1]) << "), j=[" << int(bocoRange[2]) - 1 << ", "
+                << int(bocoRange[3]) << "), k=[" << kBegin << ", " << kEnd << ")"
+                << std::endl;
+
             for (int k = kBegin; k < kEnd; ++k) {
                 for (int j = int(bocoRange[2]) - 1; j < int(bocoRange[3]); ++j) {
                     for (int i = int(bocoRange[0]) - 1; i < int(bocoRange[1]); ++i) {
-                        points.push_back(FlattenIndex(i, j, k, ni, nj));
+                        long long flat = FlattenIndex(i, j, k, ni, nj);
+                        std::cerr << "[debug]       point (i,j,k)=(" << i << ", " << j
+                            << ", " << k << ") -> flat=" << flat << std::endl;
+                        points.push_back(flat);
                     }
                 }
             }
         } else if (ptsetType == CGNS_ENUMV(PointList)) {
             std::vector<cgsize_t> nodeList((size_t)npnts * (size_t)indexDim);
             CGNS_CHECK(cg_boco_read(fn, base, zone, iBoco, nodeList.data(), nullptr));
+
+            std::cerr << "[debug]     PointList raw nodes:" << std::endl;
 
             for (cgsize_t p = 0; p < npnts; ++p) {
                 int i = int(nodeList[(size_t)indexDim * p]) - 1;
@@ -458,12 +508,24 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
                 if (indexDim == 3) {
                     k = int(nodeList[(size_t)indexDim * p + 2]) - 1;
                 }
-                points.push_back(FlattenIndex(i, j, k, ni, nj));
+
+                long long flat = FlattenIndex(i, j, k, ni, nj);
+                std::cerr << "[debug]       point " << (p + 1)
+                    << ": (i,j,k)=(" << i << ", " << j << ", " << k
+                    << ") -> flat=" << flat << std::endl;
+                points.push_back(flat);
             }
         } else {
+            std::cerr << "[debug]     unsupported point set type, aborting" << std::endl;
             throw std::runtime_error("Unsupported CGNS point set type.");
         }
     }
+
+    std::cerr << "[debug] GetBoundaryPoints finished: matched points=" << points.size();
+    if (!points.empty()) {
+        std::cerr << ", first=" << points.front() << ", last=" << points.back();
+    }
+    std::cerr << std::endl;
 
     return points;
 }
@@ -551,9 +613,13 @@ static void FillGeometryFromCGNS(int fn, int base, int zone, int ni, int nj, int
 static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ovk::range &globalRange,
     ovk::state &state, const std::string &domainBoundaryName, const std::string &internalBoundaryName) {
 
+    // 取得当前网格对应的状态标志场。后续会直接在这个数组里标记
+    // ACTIVE / DOMAIN_BOUNDARY / INTERNAL_BOUNDARY 等状态位。
     auto flagsHandle = state.EditFlags();
     auto &flags = *flagsHandle;
 
+    // 先把整个网格的所有点都标记为 ACTIVE，表示这些点最初都参与求解。
+    // 之后再根据 CGNS 里的边界信息，把部分点额外标记为域边界或内部边界。
     for (int k = globalRange.Begin(2); k < globalRange.End(2); ++k) {
         for (int j = globalRange.Begin(1); j < globalRange.End(1); ++j) {
             for (int i = globalRange.Begin(0); i < globalRange.End(0); ++i) {
@@ -562,26 +628,39 @@ static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ov
         }
     }
 
+    // 计算当前网格在 i/j 方向上的尺寸。
+    // 这里用于把 CGNS 里返回的三维点编号，转换成 Overkit 内部的一维 flat 索引。
     const int ni = globalRange.Size(0);
     const int nj = globalRange.Size(1);
 
+    // 读取并处理“域边界”对应的 BC 名称，例如 FarField。
+    // 这些点通常代表计算域的外边界，需要被标记成 DOMAIN_BOUNDARY。
     std::vector<long long> boundaryPoints = GetBoundaryPoints(fn, base, zone, indexDim,
         domainBoundaryName, globalRange);
     for (size_t i = 0; i < boundaryPoints.size(); ++i) {
         long long flat = boundaryPoints[i];
+        // flat 索引 -> (i, j, k)
         int k = int(flat / (static_cast<long long>(ni) * nj));
         int j = int((flat % (static_cast<long long>(ni) * nj)) / ni);
         int iPoint = int(flat % ni);
+
+        // 将这些点标记为域边界点：求解器通常会在这里施加远场或外边界条件。
         flags(iPoint, j, k) |= ovk::state_flags::DOMAIN_BOUNDARY;
     }
 
+    // 读取并处理“内部边界”对应的 BC 名称，例如 ViscousWall。
+    // 这类点通常是实体壁面或机体表面，需要保留为内部边界。
     std::vector<long long> internalPoints = GetBoundaryPoints(fn, base, zone, indexDim,
         internalBoundaryName, globalRange);
     for (size_t i = 0; i < internalPoints.size(); ++i) {
         long long flat = internalPoints[i];
+        // flat 索引 -> (i, j, k)
         int k = int(flat / (static_cast<long long>(ni) * nj));
         int j = int((flat % (static_cast<long long>(ni) * nj)) / ni);
         int iPoint = int(flat % ni);
+
+        // 将这些点标记为内部边界点：求解器通常会在这些点上施加壁面条件、
+        // 无滑移条件或其他实体表面相关条件。
         flags(iPoint, j, k) |= ovk::state_flags::INTERNAL_BOUNDARY;
     }
 }
@@ -707,51 +786,6 @@ static bool ShouldEnableOverlappable(const BoundingBox &a, const BoundingBox &b,
     }
 
     return overlapAxes >= 2;
-}
-
-static void PrintConnectivitySummary(const ovk::connectivity_component &connComp,
-    int donorGrid, int recvGrid) {
-
-    const ovk::elem<int,2> connID(donorGrid, recvGrid);
-    const ovk::connectivity_m &connM = connComp.ConnectivityM(connID);
-    const ovk::connectivity_n &connN = connComp.ConnectivityN(connID);
-
-    std::cout << "Number of donor stencils: " << connM.Size() << "\n";
-    std::cout << "Number of receiver points: " << connN.Size() << "\n";
-
-    const ovk::array<int,3> &extents = connM.Extents();
-    const ovk::array<double,2> &coords = connM.Coords();
-    const ovk::array<double,3> &interpCoefs = connM.InterpCoefs();
-    const ovk::array<int,2> &destinations = connM.Destinations();
-    const ovk::array<int> &destinationRanks = connM.DestinationRanks();
-
-    const ovk::array<int,2> &points = connN.Points();
-    const ovk::array<int,2> &sources = connN.Sources();
-    const ovk::array<int> &sourceRanks = connN.SourceRanks();
-
-    long long donorSampleCount = connM.Size() < 5 ? connM.Size() : 5;
-    std::cout << "\n--- Sample donor stencils (first " << donorSampleCount << ") ---\n";
-    for (long long d = 0; d < donorSampleCount; ++d) {
-        std::cout << "Donor " << d << ": extent ["
-            << extents(0, 0, int(d)) << ", " << extents(1, 0, int(d)) << "] x ["
-            << extents(0, 1, int(d)) << ", " << extents(1, 1, int(d)) << "] x ["
-            << extents(0, 2, int(d)) << ", " << extents(1, 2, int(d)) << "]\n";
-        std::cout << "  coords: (" << coords(0, int(d)) << ", " << coords(1, int(d)) << ")\n";
-        std::cout << "  interp coefs: [" << interpCoefs(0, 0, int(d)) << ", "
-            << interpCoefs(1, 0, int(d)) << ", " << interpCoefs(2, 0, int(d)) << "]\n";
-        std::cout << "  destination: (" << destinations(0, int(d)) << ", "
-            << destinations(1, int(d)) << ") rank " << destinationRanks(int(d)) << "\n";
-    }
-
-    long long receiverSampleCount = connN.Size() < 5 ? connN.Size() : 5;
-    std::cout << "\n--- Sample receiver points (first " << receiverSampleCount << ") ---\n";
-    for (long long r = 0; r < receiverSampleCount; ++r) {
-        std::cout << "Receiver " << r << ": point (" << points(0, int(r)) << ", "
-            << points(1, int(r)) << ", " << points(2, int(r)) << ")"
-            << ", source (" << sources(0, int(r)) << ", " << sources(1, int(r))
-            << ", " << sources(2, int(r)) << ")"
-            << ", source rank " << sourceRanks(int(r)) << "\n";
-    }
 }
 
 int main(int argc, char *argv[]) {
