@@ -67,6 +67,26 @@ static bool ContainsToken(const std::string &text, const std::string &token) {
     return ToLowerCopy(text).find(ToLowerCopy(token)) != std::string::npos;
 }
 
+// 以“Far”为核心的边界名模糊匹配：
+// - 支持精确匹配
+// - 支持不区分大小写的子串匹配
+// - 当目标名本身就包含 Far 时，优先按 Far 这个关键字做宽松匹配
+static bool MatchesBoundaryName(const std::string &name, const std::string &target) {
+    if (name == target) {
+        return true;
+    }
+
+    if (ContainsToken(name, target)) {
+        return true;
+    }
+
+    if (ContainsToken(target, "Far")) {
+        return ContainsToken(name, "Far");
+    }
+
+    return false;
+}
+
 struct CgnsZoneSelection {
     int base = 0;
     int zone = 0;
@@ -456,8 +476,8 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
             std::cerr << "[debug]     skipped: BCTypeNull" << std::endl;
             continue;
         }
-        if (bcNameToMatch != name) {
-            std::cerr << "[debug]     skipped: name does not match target" << std::endl;
+        if (!MatchesBoundaryName(name, bcNameToMatch)) {
+            std::cerr << "[debug]     skipped: name does not match target (exact/fuzzy)" << std::endl;
             continue;
         }
 
@@ -633,7 +653,7 @@ static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ov
     const int ni = globalRange.Size(0);
     const int nj = globalRange.Size(1);
 
-    // 读取并处理“域边界”对应的 BC 名称，例如 FarField。
+    // 读取并处理“域边界”对应的 BC 名称，例如 Far。
     // 这些点通常代表计算域的外边界，需要被标记成 DOMAIN_BOUNDARY。
     std::vector<long long> boundaryPoints = GetBoundaryPoints(fn, base, zone, indexDim,
         domainBoundaryName, globalRange);
@@ -916,7 +936,7 @@ int main(int argc, char *argv[]) {
                 auto stateHandle = stateComp.EditState(spec.id);
                 ovk::state &state = *stateHandle;
                 FillStateFromCGNS(spec.fn, spec.zone.base, spec.zone.zone, spec.zone.indexDim,
-                    spec.range, state, "FarField", "ViscousWall");
+                    spec.range, state, "Far", "ViscousWall");
 
                 std::string label = spec.sourceLabel + ":" + spec.zone.zoneName;
                 loadedGrids[i].bounds = ComputeGeometryBounds(geomComp.Geometry(spec.id));
