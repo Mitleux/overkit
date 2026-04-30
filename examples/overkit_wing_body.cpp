@@ -432,6 +432,8 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
 
     const int ni = globalRange.Size(0);
     const int nj = globalRange.Size(1);
+    const int nk = globalRange.Size(2);
+    const long long totalPoints = static_cast<long long>(ni) * nj * nk;
 
     auto PointSetTypeName = [](CGNS_PointSetType_t ptsetType) -> const char * {
         if (ptsetType == CGNS_ENUMV(PointRange)) return "PointRange";
@@ -508,7 +510,22 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
             for (int k = kBegin; k < kEnd; ++k) {
                 for (int j = int(bocoRange[2]) - 1; j < int(bocoRange[3]); ++j) {
                     for (int i = int(bocoRange[0]) - 1; i < int(bocoRange[1]); ++i) {
+                        if (i < 0 || i >= ni || j < 0 || j >= nj || k < 0 || k >= nk) {
+                            std::cerr << "[debug]       skipped out-of-range point (i,j,k)=("
+                                << i << ", " << j << ", " << k << ")"
+                                << " for size (" << ni << ", " << nj << ", " << nk << ")"
+                                << std::endl;
+                            continue;
+                        }
+
                         long long flat = FlattenIndex(i, j, k, ni, nj);
+                        if (flat < 0 || flat >= totalPoints) {
+                            std::cerr << "[debug]       skipped invalid flat index " << flat
+                                << " for point (i,j,k)=(" << i << ", " << j << ", " << k
+                                << ")" << std::endl;
+                            continue;
+                        }
+
                         std::cerr << "[debug]       point (i,j,k)=(" << i << ", " << j
                             << ", " << k << ") -> flat=" << flat << std::endl;
                         points.push_back(flat);
@@ -529,7 +546,21 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
                     k = int(nodeList[(size_t)indexDim * p + 2]) - 1;
                 }
 
+                if (i < 0 || i >= ni || j < 0 || j >= nj || k < 0 || k >= nk) {
+                    std::cerr << "[debug]       skipped out-of-range point list entry " << (p + 1)
+                        << ": (i,j,k)=(" << i << ", " << j << ", " << k << ")"
+                        << " for size (" << ni << ", " << nj << ", " << nk << ")"
+                        << std::endl;
+                    continue;
+                }
+
                 long long flat = FlattenIndex(i, j, k, ni, nj);
+                if (flat < 0 || flat >= totalPoints) {
+                    std::cerr << "[debug]       skipped invalid flat index " << flat
+                        << " for point list entry " << (p + 1) << std::endl;
+                    continue;
+                }
+
                 std::cerr << "[debug]       point " << (p + 1)
                     << ": (i,j,k)=(" << i << ", " << j << ", " << k
                     << ") -> flat=" << flat << std::endl;
