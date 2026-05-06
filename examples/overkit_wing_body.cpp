@@ -225,6 +225,11 @@ struct CgnsZoneSelection {
 
 struct CgnsBocoInfo {
     std::string name;
+    CGNS_ENUMT(BCType_t) type = CGNS_ENUMV(BCTypeNull);
+    CGNS_ENUMT(PointSetType_t) ptsetType = CGNS_ENUMV(PointList);
+    CGNS_ENUMT(GridLocation_t) location = CGNS_ENUMV(Vertex);
+    cgsize_t npnts = 0;
+    std::vector<cgsize_t> points;
     std::string familyName;
 };
 
@@ -309,7 +314,9 @@ struct LoadedGridSpec {
 static std::vector<CgnsBocoInfo> CollectZoneBocos(int fn, int base, int zone) {
     std::vector<CgnsBocoInfo> bocos;
     int nbocos = 0;
+    int indexDim = 0;
     CGNS_CHECK(cg_nbocos(fn, base, zone, &nbocos));
+    CGNS_CHECK(cg_index_dim(fn, base, zone, &indexDim));
 
     for (int iBoco = 1; iBoco <= nbocos; ++iBoco) {
         char name[33] = {};
@@ -326,6 +333,23 @@ static std::vector<CgnsBocoInfo> CollectZoneBocos(int fn, int base, int zone) {
 
         CgnsBocoInfo info;
         info.name = name;
+        info.type = type;
+        info.ptsetType = ptsetType;
+        info.npnts = npnts;
+
+        CGNS_ENUMT(GridLocation_t) gridLocation = CGNS_ENUMV(Vertex);
+        if (cg_boco_gridlocation_read(fn, base, zone, iBoco, &gridLocation) == CG_OK) {
+            info.location = gridLocation;
+        }
+
+        if (ptsetType == CGNS_ENUMV(PointRange)) {
+            info.points.resize((size_t)2 * (size_t)indexDim);
+            CGNS_CHECK(cg_boco_read(fn, base, zone, iBoco, info.points.data(), nullptr));
+        } else if (ptsetType == CGNS_ENUMV(PointList)) {
+            info.points.resize((size_t)npnts * (size_t)indexDim);
+            CGNS_CHECK(cg_boco_read(fn, base, zone, iBoco, info.points.data(), nullptr));
+        }
+
         bocos.push_back(info);
     }
 
@@ -443,6 +467,7 @@ static void WriteAssembledCgns(const char *path, const std::vector<LoadedGridSpe
     int field = 0;
     int family = 0;
     int familyName = 0;
+    int boco = 0;
 
     CGNS_CHECK(cg_open(path, CG_MODE_WRITE, &file));
     CGNS_CHECK(cg_base_write(file, "WingBodyAssembled", 3, 3, &base));
@@ -528,6 +553,17 @@ static void WriteAssembledCgns(const char *path, const std::vector<LoadedGridSpe
             y.data(), &coord));
         CGNS_CHECK(cg_coord_write(file, base, zone, CGNS_ENUMV(RealDouble), "CoordinateZ",
             z.data(), &coord));
+
+        for (size_t iBoco = 0; iBoco < spec.bocos.size(); ++iBoco) {
+            const CgnsBocoInfo &bocoInfo = spec.bocos[iBoco];
+            if (bocoInfo.type == CGNS_ENUMV(BCTypeNull) || bocoInfo.points.empty()) {
+                continue;
+            }
+
+            CGNS_CHECK(cg_boco_write(file, base, zone, bocoInfo.name.c_str(), bocoInfo.type,
+                bocoInfo.ptsetType, bocoInfo.npnts, bocoInfo.points.data(), &boco));
+            CGNS_CHECK(cg_boco_gridlocation_write(file, base, zone, boco, bocoInfo.location));
+        }
 
         CGNS_CHECK(cg_sol_write(file, base, zone, "OverkitState", CGNS_ENUMV(Vertex), &sol));
 
