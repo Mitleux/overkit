@@ -508,6 +508,7 @@ static void WriteAssembledCgns(const char *path, const std::vector<LoadedGridSpe
         std::vector<double> x((size_t)ni * nj * nk);
         std::vector<double> y((size_t)ni * nj * nk);
         std::vector<double> z((size_t)ni * nj * nk);
+        std::vector<int> packedStateValues((size_t)ni * nj * nk);
         std::vector<int> stateValues((size_t)ni * nj * nk);
 
         long long iPoint = 0;
@@ -529,6 +530,18 @@ static void WriteAssembledCgns(const char *path, const std::vector<LoadedGridSpe
             z.data(), &coord));
 
         CGNS_CHECK(cg_sol_write(file, base, zone, "OverkitState", CGNS_ENUMV(Vertex), &sol));
+
+        iPoint = 0;
+        for (int k = range.Begin(2); k < range.End(2); ++k) {
+            for (int j = range.Begin(1); j < range.End(1); ++j) {
+                for (int i = range.Begin(0); i < range.End(0); ++i, ++iPoint) {
+                    packedStateValues[(size_t)iPoint] = static_cast<int>(flags(i, j, k));
+                }
+            }
+        }
+
+        CGNS_CHECK(cg_field_write(file, base, zone, sol, CGNS_ENUMV(Integer), "StateFlags",
+            packedStateValues.data(), &field));
 
         for (size_t f = 0; f < sizeof(StateFlagFields)/sizeof(StateFlagFields[0]); ++f) {
             iPoint = 0;
