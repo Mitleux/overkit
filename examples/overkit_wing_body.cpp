@@ -129,43 +129,69 @@ static bool MatchesBoundaryName(const std::string &name, const std::string &targ
 
 struct BoundaryMatchConfig {
     std::string DomainBoundaryName = "Far";
-    std::string InternalBoundaryName = "ViscousWall";
+    std::vector<std::string> InternalBoundaryNames = {"ViscousWall"};
 };
 
 static bool StartsWith(const std::string &text, const std::string &prefix) {
     return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
 
+static bool IsOptionToken(const std::string &text) {
+    return !text.empty() && text[0] == '-';
+}
+
+static bool MatchesAnyBoundaryName(const std::string &name, const std::vector<std::string> &targets) {
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (MatchesBoundaryName(name, targets[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static BoundaryMatchConfig ParseBoundaryMatchConfig(int argc, char *argv[]) {
     BoundaryMatchConfig config;
     std::vector<std::string> positional;
+    bool collectingInternal = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
+
+        if (collectingInternal && IsOptionToken(arg)) {
+            collectingInternal = false;
+        }
 
         if (arg == "-d" || arg == "--domain-boundary") {
             if (i + 1 < argc) {
                 config.DomainBoundaryName = argv[++i];
             }
+            collectingInternal = false;
             continue;
         }
         if (StartsWith(arg, "--domain-boundary=")) {
             config.DomainBoundaryName = arg.substr(std::string("--domain-boundary=").size());
+            collectingInternal = false;
             continue;
         }
 
         if (arg == "-i" || arg == "--internal-boundary") {
-            if (i + 1 < argc) {
-                config.InternalBoundaryName = argv[++i];
-            }
+            collectingInternal = true;
             continue;
         }
         if (StartsWith(arg, "--internal-boundary=")) {
-            config.InternalBoundaryName = arg.substr(std::string("--internal-boundary=").size());
+            config.InternalBoundaryNames.clear();
+            config.InternalBoundaryNames.push_back(
+                arg.substr(std::string("--internal-boundary=").size()));
+            collectingInternal = true;
             continue;
         }
 
-        if (!arg.empty() && arg[0] != '-') {
+        if (collectingInternal && !IsOptionToken(arg)) {
+            config.InternalBoundaryNames.push_back(arg);
+            continue;
+        }
+
+        if (!IsOptionToken(arg)) {
             positional.push_back(arg);
         }
     }
@@ -173,8 +199,15 @@ static BoundaryMatchConfig ParseBoundaryMatchConfig(int argc, char *argv[]) {
     if (!positional.empty()) {
         config.DomainBoundaryName = positional[0];
     }
-    if (positional.size() > 1) {
-        config.InternalBoundaryName = positional[1];
+
+    if (config.InternalBoundaryNames.empty() && positional.size() > 1) {
+        for (size_t i = 1; i < positional.size(); ++i) {
+            config.InternalBoundaryNames.push_back(positional[i]);
+        }
+    }
+
+    if (config.InternalBoundaryNames.empty()) {
+        config.InternalBoundaryNames.push_back("ViscousWall");
     }
 
     return config;
@@ -755,7 +788,8 @@ static void FillGeometryFromCGNS(int fn, int base, int zone, int ni, int nj, int
 }
 
 static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ovk::range &globalRange,
-    ovk::state &state, const std::string &domainBoundaryName, const std::string &internalBoundaryName) {
+    ovk::state &state, const std::string &domainBoundaryName,
+    const std::vector<std::string> &internalBoundaryNames) {
 
     // 取得当前网格对应的状态标志场。后续会直接在这个数组里标记
     // ACTIVE / DOMAIN_BOUNDARY / INTERNAL_BOUNDARY 等状态位。
@@ -794,8 +828,47 @@ static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ov
 
     // 读取并处理“内部边界”对应的 BC 名称，例如 ViscousWall。
     // 这类点通常是实体壁面或机体表面，需要保留为内部边界。
-    std::vector<long long> internalPoints = GetBoundaryPoints(fn, base, zone, indexDim,
-        internalBoundaryName, globalRange);
+    std::vector<long long> internalPoints;
+
+    if (internalBoundaryNames.empty()) {
+        std::cerr << "[debug] No internal boundary patterns provided." << std::endl;
+    } else {
+        std::cerr << "[debug] Internal boundary patterns:";
+        for (size_t i = 0; i < internalBoundaryNames.size(); ++i) {
+            std::cerr << (i == 0 ? " " : ", ") << '"' << internalBoundaryNames[i] << '"';
+        }
+        std::cerr << std::endl;
+    }
+
+    internalPoints.clear();
+    int nbocos = 0;
+    CGNS_CHECK(cg_nbocos(fn, base, zone, &nbocos));
+    for (int iBoco = 1; iBoco <= nbocos; ++iBoco) {
+        char name[33] = {};
+        CGNS_BCType_t type;
+        CGNS_PointSetType_t ptsetType;
+        cgsize_t npnts = 0;
+        int normalIndex[3] = {0, 0, 0};
+        cgsize_t normalListSize = 0;
+        CGNS_ENUMT(DataType_t) normalDataType = CGNS_ENUMV(RealDouble);
+        int ndataset = 0;
+
+        CGNS_CHECK(cg_boco_info(fn, base, zone, iBoco, name, &type, &ptsetType, &npnts,
+            normalIndex, &normalListSize, &normalDataType, &ndataset));
+
+        if (type == CGNS_ENUMV(BCTypeNull)) {
+            continue;
+        }
+
+        if (!MatchesAnyBoundaryName(name, internalBoundaryNames)) {
+            continue;
+        }
+
+        std::vector<long long> matchedPoints = GetBoundaryPoints(fn, base, zone, indexDim,
+            name, globalRange);
+        internalPoints.insert(internalPoints.end(), matchedPoints.begin(), matchedPoints.end());
+    }
+
     for (size_t i = 0; i < internalPoints.size(); ++i) {
         long long flat = internalPoints[i];
         // flat 索引 -> (i, j, k)
@@ -952,7 +1025,11 @@ int main(int argc, char *argv[]) {
 
     try {
         std::cout << "[config] domain boundary pattern: " << boundaryConfig.DomainBoundaryName << std::endl;
-        std::cout << "[config] internal boundary pattern: " << boundaryConfig.InternalBoundaryName << std::endl;
+        std::cout << "[config] internal boundary patterns:";
+        for (size_t i = 0; i < boundaryConfig.InternalBoundaryNames.size(); ++i) {
+            std::cout << (i == 0 ? " " : ", ") << boundaryConfig.InternalBoundaryNames[i];
+        }
+        std::cout << std::endl;
 
         auto context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
             .SetComm(MPI_COMM_WORLD)
@@ -1065,7 +1142,7 @@ int main(int argc, char *argv[]) {
                 ovk::state &state = *stateHandle;
                 FillStateFromCGNS(spec.fn, spec.zone.base, spec.zone.zone, spec.zone.indexDim,
                     spec.range, state, boundaryConfig.DomainBoundaryName,
-                    boundaryConfig.InternalBoundaryName);
+                    boundaryConfig.InternalBoundaryNames);
 
                 std::string label = spec.sourceLabel + ":" + spec.zone.zoneName;
                 loadedGrids[i].bounds = ComputeGeometryBounds(geomComp.Geometry(spec.id));
