@@ -32,8 +32,6 @@
     if (err != CG_OK) cg_error_exit(); \
 } while(0)
 
-static const int WING_ID = 1;
-static const int BODY_ID = 2;
 
 #define CGNS_BCType_t CGNS_ENUMT(BCType_t)
 #define CGNS_PointSetType_t CGNS_ENUMT(PointSetType_t)
@@ -1075,6 +1073,88 @@ static bool ShouldEnableOverlappable(const BoundingBox &a, const BoundingBox &b,
     return overlapAxes >= 2;
 }
 
+
+static LoadedGridSpec BuildLoadedGridSpec(int id, int fn, const std::string &sourceLabel,
+    const CgnsZoneSelection &zone) {
+
+    LoadedGridSpec spec;
+    spec.id = id;
+    spec.fn = fn;
+    spec.sourceLabel = sourceLabel;
+    spec.zone = zone;
+
+    int ni = int(zone.size[0][0]);
+    int nj = int(zone.size[0][1]);
+    int nk = (zone.indexDim == 3) ? int(zone.size[0][2]) : 1;
+    spec.range = MakeRange3(ni, nj, nk);
+    spec.bocos = CollectZoneBocos(fn, zone.base, zone.zone);
+    spec.families = CollectBaseFamilies(fn, zone.base);
+    spec.hasWingTag = HasTag(spec.bocos, spec.families, zone.zoneName, "WING");
+    spec.hasFarTag = HasTag(spec.bocos, spec.families, zone.zoneName, "FAR");
+    spec.isOverlapCandidate = spec.hasWingTag || spec.hasFarTag;
+    spec.role = DetermineRole(spec);
+    return spec;
+}
+
+static std::vector<LoadedGridSpec> LoadGridSpecsFromSource(int fn,
+    const std::string &sourceLabel, const std::vector<CgnsZoneSelection> &zones,
+    int &nextGridID) {
+
+    std::vector<LoadedGridSpec> specs;
+    specs.reserve(zones.size());
+
+    for (size_t i = 0; i < zones.size(); ++i) {
+        specs.push_back(BuildLoadedGridSpec(nextGridID++, fn, sourceLabel, zones[i]));
+    }
+
+    return specs;
+}
+
+static void CreateDomainGrids(ovk::domain &domain, const std::vector<LoadedGridSpec> &grids) {
+    for (size_t i = 0; i < grids.size(); ++i) {
+        const LoadedGridSpec &spec = grids[i];
+        ovk::grid::params gridParams = ovk::grid::params()
+            .SetName(spec.sourceLabel + ":" + spec.zone.zoneName)
+            .SetDimension(3)
+            .SetComm(MPI_COMM_WORLD)
+            .SetGlobalRange(spec.range)
+            .SetLocalRange(spec.range);
+        domain.CreateGrid(spec.id, ovk::optional<ovk::grid::params>(gridParams));
+    }
+}
+
+static void PopulateGeometryAndState(ovk::geometry_component &geomComp,
+    ovk::state_component &stateComp, std::vector<LoadedGridSpec> &grids,
+    const BoundaryMatchConfig &boundaryConfig) {
+
+    for (size_t i = 0; i < grids.size(); ++i) {
+        LoadedGridSpec &spec = grids[i];
+        int ni = int(spec.zone.size[0][0]);
+        int nj = int(spec.zone.size[0][1]);
+        int nk = (spec.zone.indexDim == 3) ? int(spec.zone.size[0][2]) : 1;
+
+        geomComp.CreateGeometry(spec.id, ovk::optional<ovk::geometry::params>(ovk::geometry::params()
+            .SetType(ovk::geometry_type::CURVILINEAR)));
+        stateComp.CreateState(spec.id);
+
+        auto geomHandle = geomComp.EditGeometry(spec.id);
+        ovk::geometry &geom = *geomHandle;
+        FillGeometryFromCGNS(spec.fn, spec.zone.base, spec.zone.zone, ni, nj, nk,
+            spec.zone.indexDim, geom);
+
+        auto stateHandle = stateComp.EditState(spec.id);
+        ovk::state &state = *stateHandle;
+        FillStateFromCGNS(spec.fn, spec.zone.base, spec.zone.zone, spec.zone.indexDim,
+            spec.range, state, boundaryConfig.DomainBoundaryNames,
+            boundaryConfig.InternalBoundaryNames);
+
+        std::string label = spec.sourceLabel + ":" + spec.zone.zoneName;
+        spec.bounds = ComputeGeometryBounds(geomComp.Geometry(spec.id));
+        PrintGeometryBounds(spec.bounds, label.c_str());
+        PrintZoneIdentity(spec);
+    }
+}
+
 int main(int argc, char *argv[]) {
     MPI_Init(&argc, &argv);
 
@@ -1120,74 +1200,17 @@ int main(int argc, char *argv[]) {
         std::vector<CgnsZoneSelection> wingZones = CollectStructuredZones(fnWing);
         std::vector<CgnsZoneSelection> bodyZones = CollectStructuredZones(fnBody);
 
-        std::vector<LoadedGridSpec> loadedGrids;
-        loadedGrids.reserve(wingZones.size() + bodyZones.size());
-
         int nextGridID = 1;
-        for (size_t i = 0; i < wingZones.size(); ++i) {
-            LoadedGridSpec spec;
-            spec.id = nextGridID++;
-            spec.fn = fnWing;
-            spec.sourceLabel = "Wing";
-            spec.zone = wingZones[i];
-            int ni = int(spec.zone.size[0][0]);
-            int nj = int(spec.zone.size[0][1]);
-            int nk = (spec.zone.indexDim == 3) ? int(spec.zone.size[0][2]) : 1;
-            spec.range = MakeRange3(ni, nj, nk);
-            spec.bocos = CollectZoneBocos(fnWing, spec.zone.base, spec.zone.zone);
-            spec.families = CollectBaseFamilies(fnWing, spec.zone.base);
-            spec.hasWingTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "WING");
-            spec.hasFarTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "FAR");
-            spec.isOverlapCandidate = spec.hasWingTag || spec.hasFarTag;
-            spec.role = DetermineRole(spec);
-            loadedGrids.push_back(spec);
-        }
-
-        for (size_t i = 0; i < bodyZones.size(); ++i) {
-            LoadedGridSpec spec;
-            spec.id = nextGridID++;
-            spec.fn = fnBody;
-            spec.sourceLabel = "Body";
-            spec.zone = bodyZones[i];
-            int ni = int(spec.zone.size[0][0]);
-            int nj = int(spec.zone.size[0][1]);
-            int nk = (spec.zone.indexDim == 3) ? int(spec.zone.size[0][2]) : 1;
-            spec.range = MakeRange3(ni, nj, nk);
-            spec.bocos = CollectZoneBocos(fnBody, spec.zone.base, spec.zone.zone);
-            spec.families = CollectBaseFamilies(fnBody, spec.zone.base);
-            spec.hasWingTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "WING");
-            spec.hasFarTag = HasTag(spec.bocos, spec.families, spec.zone.zoneName, "FAR");
-            spec.isOverlapCandidate = spec.hasWingTag || spec.hasFarTag;
-            spec.role = DetermineRole(spec);
-            loadedGrids.push_back(spec);
-        }
+        std::vector<LoadedGridSpec> loadedGrids = LoadGridSpecsFromSource(fnWing, "Wing", wingZones,
+            nextGridID);
+        std::vector<LoadedGridSpec> bodyGrids = LoadGridSpecsFromSource(fnBody, "Body", bodyZones,
+            nextGridID);
+        loadedGrids.insert(loadedGrids.end(), bodyGrids.begin(), bodyGrids.end());
 
         std::cout << "Wing structured zones loaded: " << wingZones.size() << std::endl;
         std::cout << "Body structured zones loaded: " << bodyZones.size() << std::endl;
 
-        std::vector<int> gridIDs;
-        gridIDs.reserve(loadedGrids.size());
-        std::vector<int> wingGridIDs;
-        std::vector<int> bodyGridIDs;
-        for (size_t i = 0; i < loadedGrids.size(); ++i) {
-            gridIDs.push_back(loadedGrids[i].id);
-            if (loadedGrids[i].sourceLabel == "Wing") {
-                wingGridIDs.push_back(loadedGrids[i].id);
-            } else if (loadedGrids[i].sourceLabel == "Body") {
-                bodyGridIDs.push_back(loadedGrids[i].id);
-            }
-        }
-
-        for (size_t i = 0; i < loadedGrids.size(); ++i) {
-            const LoadedGridSpec &spec = loadedGrids[i];
-            ovk::grid::params gridParams = ovk::grid::params()
-                .SetName(spec.sourceLabel + ":" + spec.zone.zoneName)
-                .SetDimension(3)
-                .SetComm(MPI_COMM_WORLD)
-                .SetGlobalRange(spec.range)
-                .SetLocalRange(spec.range);
-            domain.CreateGrid(spec.id, ovk::optional<ovk::grid::params>(gridParams));
-        }
+        CreateDomainGrids(domain, loadedGrids);
 
         domain.CreateComponent<ovk::geometry_component>(1);
         domain.CreateComponent<ovk::state_component>(2);
@@ -1197,32 +1220,7 @@ int main(int argc, char *argv[]) {
             auto stateCompHandle = domain.EditComponent<ovk::state_component>(2);
             auto &stateComp = *stateCompHandle;
 
-            for (size_t i = 0; i < loadedGrids.size(); ++i) {
-                const LoadedGridSpec &spec = loadedGrids[i];
-                int ni = int(spec.zone.size[0][0]);
-                int nj = int(spec.zone.size[0][1]);
-                int nk = (spec.zone.indexDim == 3) ? int(spec.zone.size[0][2]) : 1;
-
-                geomComp.CreateGeometry(spec.id, ovk::optional<ovk::geometry::params>(ovk::geometry::params()
-                    .SetType(ovk::geometry_type::CURVILINEAR)));
-                stateComp.CreateState(spec.id);
-
-                auto geomHandle = geomComp.EditGeometry(spec.id);
-                ovk::geometry &geom = *geomHandle;
-                FillGeometryFromCGNS(spec.fn, spec.zone.base, spec.zone.zone, ni, nj, nk,
-                    spec.zone.indexDim, geom);
-
-                auto stateHandle = stateComp.EditState(spec.id);
-                ovk::state &state = *stateHandle;
-                FillStateFromCGNS(spec.fn, spec.zone.base, spec.zone.zone, spec.zone.indexDim,
-                    spec.range, state, boundaryConfig.DomainBoundaryNames,
-                    boundaryConfig.InternalBoundaryNames);
-
-                std::string label = spec.sourceLabel + ":" + spec.zone.zoneName;
-                loadedGrids[i].bounds = ComputeGeometryBounds(geomComp.Geometry(spec.id));
-                PrintGeometryBounds(loadedGrids[i].bounds, label.c_str());
-                PrintZoneIdentity(loadedGrids[i]);
-            }
+            PopulateGeometryAndState(geomComp, stateComp, loadedGrids, boundaryConfig);
         }
 
         std::cout << "Loaded " << loadedGrids.size() << " grids from both CGNS files." << std::endl;
