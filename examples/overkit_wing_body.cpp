@@ -609,6 +609,32 @@ static void WriteAssembledCgns(const char *path, const std::vector<LoadedGridSpe
     CGNS_CHECK(cg_close(file));
 }
 
+
+static bool IsStructuredPointInBounds(int i, int j, int k, int ni, int nj, int nk) {
+    return i >= 0 && i < ni && j >= 0 && j < nj && k >= 0 && k < nk;
+}
+
+// Convert a structured (i,j,k) point to a flat index and append it to points.
+// Keep range checking, index conversion, and append logic in one place.
+static bool TryAppendStructuredPoint(std::vector<long long> &points, int i, int j, int k,
+    int ni, int nj, int nk, long long totalPoints, long long *flatOut) {
+
+    if (!IsStructuredPointInBounds(i, j, k, ni, nj, nk)) {
+        return false;
+    }
+
+    long long flat = FlattenIndex(i, j, k, ni, nj);
+    if (flat < 0 || flat >= totalPoints) {
+        return false;
+    }
+
+    points.push_back(flat);
+    if (flatOut != nullptr) {
+        *flatOut = flat;
+    }
+    return true;
+}
+
 static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int indexDim,
     const std::string &bcNameToMatch, const ovk::range &globalRange) {
 
@@ -681,6 +707,11 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
                 << bocoRange[4] << ", " << bocoRange[5] << "]"
                 << std::endl;
 
+            // CGNS PointRange values are 1-based and closed; convert them to 0-based half-open loops.
+            int iBegin = int(bocoRange[0]) - 1;
+            int iEnd = int(bocoRange[1]);
+            int jBegin = int(bocoRange[2]) - 1;
+            int jEnd = int(bocoRange[3]);
             int kBegin = 0;
             int kEnd = 1;
             if (indexDim == 3) {
@@ -688,33 +719,26 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
                 kEnd = int(bocoRange[5]);
             }
 
-            std::cerr << "[debug]     expanded loops: i=[" << int(bocoRange[0]) - 1 << ", "
-                << int(bocoRange[1]) << "), j=[" << int(bocoRange[2]) - 1 << ", "
-                << int(bocoRange[3]) << "), k=[" << kBegin << ", " << kEnd << ")"
+            std::cerr << "[debug]     expanded loops: i=[" << iBegin << ", "
+                << iEnd << "), j=[" << jBegin << ", "
+                << jEnd << "), k=[" << kBegin << ", " << kEnd << ")"
                 << std::endl;
 
             for (int k = kBegin; k < kEnd; ++k) {
-                for (int j = int(bocoRange[2]) - 1; j < int(bocoRange[3]); ++j) {
-                    for (int i = int(bocoRange[0]) - 1; i < int(bocoRange[1]); ++i) {
-                        if (i < 0 || i >= ni || j < 0 || j >= nj || k < 0 || k >= nk) {
-                            std::cerr << "[debug]       skipped out-of-range point (i,j,k)=("
+                for (int j = jBegin; j < jEnd; ++j) {
+                    for (int i = iBegin; i < iEnd; ++i) {
+                        long long flat = -1;
+                        if (!TryAppendStructuredPoint(points, i, j, k, ni, nj, nk,
+                                totalPoints, &flat)) {
+                            std::cerr << "[debug]       skipped invalid structured point (i,j,k)=(" 
                                 << i << ", " << j << ", " << k << ")"
                                 << " for size (" << ni << ", " << nj << ", " << nk << ")"
                                 << std::endl;
                             continue;
                         }
 
-                        long long flat = FlattenIndex(i, j, k, ni, nj);
-                        if (flat < 0 || flat >= totalPoints) {
-                            std::cerr << "[debug]       skipped invalid flat index " << flat
-                                << " for point (i,j,k)=(" << i << ", " << j << ", " << k
-                                << ")" << std::endl;
-                            continue;
-                        }
-
                         std::cerr << "[debug]       point (i,j,k)=(" << i << ", " << j
                             << ", " << k << ") -> flat=" << flat << std::endl;
-                        points.push_back(flat);
                     }
                 }
             }
@@ -732,25 +756,19 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
                     k = int(nodeList[(size_t)indexDim * p + 2]) - 1;
                 }
 
-                if (i < 0 || i >= ni || j < 0 || j >= nj || k < 0 || k >= nk) {
-                    std::cerr << "[debug]       skipped out-of-range point list entry " << (p + 1)
+                long long flat = -1;
+                if (!TryAppendStructuredPoint(points, i, j, k, ni, nj, nk,
+                        totalPoints, &flat)) {
+                    std::cerr << "[debug]       skipped invalid point list entry " << (p + 1)
                         << ": (i,j,k)=(" << i << ", " << j << ", " << k << ")"
                         << " for size (" << ni << ", " << nj << ", " << nk << ")"
                         << std::endl;
                     continue;
                 }
 
-                long long flat = FlattenIndex(i, j, k, ni, nj);
-                if (flat < 0 || flat >= totalPoints) {
-                    std::cerr << "[debug]       skipped invalid flat index " << flat
-                        << " for point list entry " << (p + 1) << std::endl;
-                    continue;
-                }
-
                 std::cerr << "[debug]       point " << (p + 1)
                     << ": (i,j,k)=(" << i << ", " << j << ", " << k
                     << ") -> flat=" << flat << std::endl;
-                points.push_back(flat);
             }
         } else {
             std::cerr << "[debug]     unsupported point set type, aborting" << std::endl;
@@ -765,6 +783,60 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
     std::cerr << std::endl;
 
     return points;
+}
+
+// Collect matching boundary points once, then reuse the result for state marking.
+// FillStateFromCGNS only needs the collected points and the flag application helper.
+static std::vector<long long> CollectMatchingBoundaryPoints(int fn, int base, int zone,
+    int indexDim, const std::vector<std::string> &boundaryNames,
+    const ovk::range &globalRange) {
+
+    std::set<long long> uniquePoints;
+    for (size_t i = 0; i < boundaryNames.size(); ++i) {
+        std::vector<long long> matchedPoints = GetBoundaryPoints(fn, base, zone, indexDim,
+            boundaryNames[i], globalRange);
+        uniquePoints.insert(matchedPoints.begin(), matchedPoints.end());
+    }
+
+    return std::vector<long long>(uniquePoints.begin(), uniquePoints.end());
+}
+
+// Convert a flat index back to (i,j,k) so the state field can be updated directly.
+static bool TryUnpackFlatPoint(long long flat, int ni, int nj, int nk, int *i, int *j, int *k) {
+    if (flat < 0 || ni <= 0 || nj <= 0 || nk <= 0) {
+        return false;
+    }
+
+    long long planeSize = static_cast<long long>(ni) * nj;
+    long long totalSize = planeSize * nk;
+    if (flat >= totalSize) {
+        return false;
+    }
+
+    *k = int(flat / planeSize);
+    *j = int((flat % planeSize) / ni);
+    *i = int(flat % ni);
+    return IsStructuredPointInBounds(*i, *j, *k, ni, nj, nk);
+}
+
+// Apply one state flag to a batch of flat indices to avoid repeating coordinate unpacking.
+static void ApplyStateFlagToPoints(ovk::distributed_field<ovk::state_flags> &flags,
+    const ovk::range &range, const std::vector<long long> &points, ovk::state_flags flag) {
+
+    const int ni = range.Size(0);
+    const int nj = range.Size(1);
+    const int nk = range.Size(2);
+
+    for (size_t i = 0; i < points.size(); ++i) {
+        int p = 0;
+        int q = 0;
+        int r = 0;
+        if (!TryUnpackFlatPoint(points[i], ni, nj, nk, &p, &q, &r)) {
+            continue;
+        }
+
+        flags(p, q, r) |= flag;
+    }
 }
 
 static void FillGeometryFromCGNS(int fn, int base, int zone, int ni, int nj, int nk,
@@ -847,17 +919,16 @@ static void FillGeometryFromCGNS(int fn, int base, int zone, int ni, int nj, int
     std::cerr << "  [debug] FillGeometryFromCGNS done" << std::endl;
 }
 
+
 static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ovk::range &globalRange,
     ovk::state &state, const std::vector<std::string> &domainBoundaryNames,
     const std::vector<std::string> &internalBoundaryNames) {
 
-    // 取得当前网格对应的状态标志场。后续会直接在这个数组里标记
-    // ACTIVE / DOMAIN_BOUNDARY / INTERNAL_BOUNDARY 等状态位。
+    // Access the editable state flags once, then update them in place.
     auto flagsHandle = state.EditFlags();
     auto &flags = *flagsHandle;
 
-    // 先把整个网格的所有点都标记为 ACTIVE，表示这些点最初都参与求解。
-    // 之后再根据 CGNS 里的边界信息，把部分点额外标记为域边界或内部边界。
+    // Initialize every point as ACTIVE before applying boundary masks.
     for (int k = globalRange.Begin(2); k < globalRange.End(2); ++k) {
         for (int j = globalRange.Begin(1); j < globalRange.End(1); ++j) {
             for (int i = globalRange.Begin(0); i < globalRange.End(0); ++i) {
@@ -866,37 +937,10 @@ static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ov
         }
     }
 
-    // 计算当前网格在 i/j 方向上的尺寸。
-    // 这里用于把 CGNS 里返回的三维点编号，转换成 Overkit 内部的一维 flat 索引。
-    const int ni = globalRange.Size(0);
-    const int nj = globalRange.Size(1);
-
-    // 读取并处理“域边界”对应的 BC 名称，例如 Far / FarField / FAR_1。
-    // 这些点通常代表计算域的外边界，需要被标记成 DOMAIN_BOUNDARY。
-    std::vector<long long> boundaryPoints;
-    std::set<long long> boundaryPointSet;
-    for (size_t i = 0; i < domainBoundaryNames.size(); ++i) {
-        std::vector<long long> matchedPoints = GetBoundaryPoints(fn, base, zone, indexDim,
-            domainBoundaryNames[i], globalRange);
-        for (size_t p = 0; p < matchedPoints.size(); ++p) {
-            boundaryPointSet.insert(matchedPoints[p]);
-        }
-    }
-    boundaryPoints.assign(boundaryPointSet.begin(), boundaryPointSet.end());
-    for (size_t i = 0; i < boundaryPoints.size(); ++i) {
-        long long flat = boundaryPoints[i];
-        // flat 索引 -> (i, j, k)
-        int k = int(flat / (static_cast<long long>(ni) * nj));
-        int j = int((flat % (static_cast<long long>(ni) * nj)) / ni);
-        int iPoint = int(flat % ni);
-
-        // 将这些点标记为域边界点：求解器通常会在这里施加远场或外边界条件。
-        flags(iPoint, j, k) |= ovk::state_flags::DOMAIN_BOUNDARY;
-    }
-
-    // 读取并处理“内部边界”对应的 BC 名称，例如 ViscousWall。
-    // 这类点通常是实体壁面或机体表面，需要保留为内部边界。
-    std::vector<long long> internalPoints;
+    // Domain and internal boundaries use the same collection + application flow.
+    const std::vector<long long> boundaryPoints = CollectMatchingBoundaryPoints(fn, base, zone,
+        indexDim, domainBoundaryNames, globalRange);
+    ApplyStateFlagToPoints(flags, globalRange, boundaryPoints, ovk::state_flags::DOMAIN_BOUNDARY);
 
     if (internalBoundaryNames.empty()) {
         std::cerr << "[debug] No internal boundary patterns provided." << std::endl;
@@ -908,46 +952,9 @@ static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ov
         std::cerr << std::endl;
     }
 
-    internalPoints.clear();
-    int nbocos = 0;
-    CGNS_CHECK(cg_nbocos(fn, base, zone, &nbocos));
-    for (int iBoco = 1; iBoco <= nbocos; ++iBoco) {
-        char name[33] = {};
-        CGNS_BCType_t type;
-        CGNS_PointSetType_t ptsetType;
-        cgsize_t npnts = 0;
-        int normalIndex[3] = {0, 0, 0};
-        cgsize_t normalListSize = 0;
-        CGNS_ENUMT(DataType_t) normalDataType = CGNS_ENUMV(RealDouble);
-        int ndataset = 0;
-
-        CGNS_CHECK(cg_boco_info(fn, base, zone, iBoco, name, &type, &ptsetType, &npnts,
-            normalIndex, &normalListSize, &normalDataType, &ndataset));
-
-        if (type == CGNS_ENUMV(BCTypeNull)) {
-            continue;
-        }
-
-        if (!MatchesAnyBoundaryName(name, internalBoundaryNames)) {
-            continue;
-        }
-
-        std::vector<long long> matchedPoints = GetBoundaryPoints(fn, base, zone, indexDim,
-            name, globalRange);
-        internalPoints.insert(internalPoints.end(), matchedPoints.begin(), matchedPoints.end());
-    }
-
-    for (size_t i = 0; i < internalPoints.size(); ++i) {
-        long long flat = internalPoints[i];
-        // flat 索引 -> (i, j, k)
-        int k = int(flat / (static_cast<long long>(ni) * nj));
-        int j = int((flat % (static_cast<long long>(ni) * nj)) / ni);
-        int iPoint = int(flat % ni);
-
-        // 将这些点标记为内部边界点：求解器通常会在这些点上施加壁面条件、
-        // 无滑移条件或其他实体表面相关条件。
-        flags(iPoint, j, k) |= ovk::state_flags::INTERNAL_BOUNDARY;
-    }
+    const std::vector<long long> internalPoints = CollectMatchingBoundaryPoints(fn, base, zone,
+        indexDim, internalBoundaryNames, globalRange);
+    ApplyStateFlagToPoints(flags, globalRange, internalPoints, ovk::state_flags::INTERNAL_BOUNDARY);
 }
 
 static int CountOrphans(const ovk::state &state) {
