@@ -707,15 +707,22 @@ static std::vector<long long> GetBoundaryPoints(int fn, int base, int zone, int 
                 << bocoRange[4] << ", " << bocoRange[5] << "]"
                 << std::endl;
 
-            // CGNS PointRange values are 1-based and closed; convert them to 0-based half-open loops.
+            // CGNS PointRange is stored as [i1, j1, i2, j2] in 2D and
+            // [i1, j1, k1, i2, j2, k2] in 3D.
+            // Convert it to 0-based half-open loops.
             int iBegin = int(bocoRange[0]) - 1;
-            int iEnd = int(bocoRange[1]);
-            int jBegin = int(bocoRange[2]) - 1;
-            int jEnd = int(bocoRange[3]);
+            int jBegin = int(bocoRange[1]) - 1;
             int kBegin = 0;
             int kEnd = 1;
-            if (indexDim == 3) {
-                kBegin = int(bocoRange[4]) - 1;
+            int iEnd = 0;
+            int jEnd = 0;
+            if (indexDim == 2) {
+                iEnd = int(bocoRange[2]);
+                jEnd = int(bocoRange[3]);
+            } else {
+                iEnd = int(bocoRange[3]);
+                jEnd = int(bocoRange[4]);
+                kBegin = int(bocoRange[2]) - 1;
                 kEnd = int(bocoRange[5]);
             }
 
