@@ -928,16 +928,17 @@ static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ov
     auto flagsHandle = state.EditFlags();
     auto &flags = *flagsHandle;
 
-    // Initialize every point as ACTIVE before applying boundary masks.
+    // Initialize every point as INTERNAL_BOUNDARY first.
     for (int k = globalRange.Begin(2); k < globalRange.End(2); ++k) {
         for (int j = globalRange.Begin(1); j < globalRange.End(1); ++j) {
             for (int i = globalRange.Begin(0); i < globalRange.End(0); ++i) {
                 flags(i, j, k) = ovk::state_flags::ACTIVE;
+                flags(i, j, k) = ovk::state_flags::INTERNAL_BOUNDARY;
             }
         }
     }
 
-    // Domain and internal boundaries use the same collection + application flow.
+    // Then promote the named domain boundaries to DOMAIN_BOUNDARY.
     const std::vector<long long> boundaryPoints = CollectMatchingBoundaryPoints(fn, base, zone,
         indexDim, domainBoundaryNames, globalRange);
     ApplyStateFlagToPoints(flags, globalRange, boundaryPoints, ovk::state_flags::DOMAIN_BOUNDARY);
@@ -951,10 +952,6 @@ static void FillStateFromCGNS(int fn, int base, int zone, int indexDim, const ov
         }
         std::cerr << std::endl;
     }
-
-    const std::vector<long long> internalPoints = CollectMatchingBoundaryPoints(fn, base, zone,
-        indexDim, internalBoundaryNames, globalRange);
-    ApplyStateFlagToPoints(flags, globalRange, internalPoints, ovk::state_flags::INTERNAL_BOUNDARY);
 }
 
 static int CountOrphans(const ovk::state &state) {
