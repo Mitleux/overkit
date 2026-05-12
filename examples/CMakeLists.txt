@@ -75,6 +75,10 @@ if(HAVE_CGNS)
   add_executable(CGNSMinimal CGNSMinimal.cpp)
   list(APPEND LOCAL_TARGETS CGNSMinimal)
   list(APPEND CXX_TARGETS CGNSMinimal)
+
+  add_executable(ball_overset "ball_overset.cpp")
+  list(APPEND LOCAL_TARGETS ball_overset)
+  list(APPEND CXX_TARGETS ball_overset)
 endif()
 
 #-------------------
