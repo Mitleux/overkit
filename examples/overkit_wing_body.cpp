@@ -128,6 +128,20 @@ static bool MatchesBoundaryName(const std::string &name, const std::string &targ
 struct BoundaryMatchConfig {
     std::vector<std::string> DomainBoundaryNames = {"Far"};
     std::vector<std::string> InternalBoundaryNames = {"ViscousWall"};
+
+    void Print() const {
+        PrintNames("[config] domain boundary patterns:", DomainBoundaryNames);
+        PrintNames("[config] internal boundary patterns:", InternalBoundaryNames);
+    }
+
+private:
+    static void PrintNames(const char *label, const std::vector<std::string> &names) {
+        std::cout << label;
+        for (size_t i = 0; i < names.size(); ++i) {
+            std::cout << (i == 0 ? " " : ", ") << names[i];
+        }
+        std::cout << std::endl;
+    }
 };
 
 static bool StartsWith(const std::string &text, const std::string &prefix) {
@@ -1185,16 +1199,7 @@ int main(int argc, char *argv[]) {
     BoundaryMatchConfig boundaryConfig = ParseBoundaryMatchConfig(argc, argv);
 
     try {
-        std::cout << "[config] domain boundary patterns:";
-        for (size_t i = 0; i < boundaryConfig.DomainBoundaryNames.size(); ++i) {
-            std::cout << (i == 0 ? " " : ", ") << boundaryConfig.DomainBoundaryNames[i];
-        }
-        std::cout << std::endl;
-        std::cout << "[config] internal boundary patterns:";
-        for (size_t i = 0; i < boundaryConfig.InternalBoundaryNames.size(); ++i) {
-            std::cout << (i == 0 ? " " : ", ") << boundaryConfig.InternalBoundaryNames[i];
-        }
-        std::cout << std::endl;
+        boundaryConfig.Print();
 
         auto context = std::make_shared<ovk::context>(ovk::CreateContext(ovk::context::params()
             .SetComm(MPI_COMM_WORLD)
